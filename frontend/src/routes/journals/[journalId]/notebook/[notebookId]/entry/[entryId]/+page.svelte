@@ -6,6 +6,7 @@
 	import Loader from '$lib/components/Loader.svelte';
 	import Modal from '$lib/components/Modal.svelte';
 	import { journal } from '$lib/journal.svelte';
+	import { session } from '$lib/session.svelte';
 	import { untrack } from 'svelte';
 
 	let deleteOpen = $state(false);
@@ -25,8 +26,9 @@
 		untrack(() => {
 			void (async () => {
 				try {
+					const dek = session.dek;
 					const loaded = await journal.loadEntry(id);
-					if (page.params.entryId !== id) return;
+					if (session.dek !== dek || page.params.entryId !== id) return;
 					if (!loaded) {
 						void goto(api.journalNotebook(journalKey, notebook), { replaceState: true });
 						return;

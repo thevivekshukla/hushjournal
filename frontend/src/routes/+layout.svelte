@@ -1,9 +1,21 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { watchJournalInactivity } from '$lib/inactivity';
+	import { journal } from '$lib/journal.svelte';
 	import { session } from '$lib/session.svelte';
 	import './layout.css';
 
 	let { children } = $props();
+	let idleLocks = $state(0);
+
+	$effect(() => {
+		if (!session.unlockedJournalId) return;
+		return watchJournalInactivity(() => {
+			// Discard local form drafts and any dialogs rendered in portals.
+			idleLocks++;
+			journal.lockAfterInactivity();
+		});
+	});
 
 	onMount(() => {
 		void session.hydrate();
@@ -20,6 +32,8 @@
 			Loading…
 		</div>
 	{:else}
-		{@render children()}
+		{#key idleLocks}
+			{@render children()}
+		{/key}
 	{/if}
 </div>

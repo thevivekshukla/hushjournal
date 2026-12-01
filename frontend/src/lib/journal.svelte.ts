@@ -227,6 +227,7 @@ class JournalStore {
 	#dirty = new Set<string>();
 	#inflight = new Map<string, number>();
 	#writes = new Map<string, Promise<void>>();
+	#lockedDrafts = new Map<string, { journalId: string; row: api.ApiEntry }>();
 	#rebinds = new Set<string>();
 	#revs = new Map<string, number>();
 	#contentLoads = new Map<string, Promise<Entry | null>>();
@@ -254,12 +255,48 @@ class JournalStore {
 		return this.entries.find((entry) => entry.id === id);
 	}
 
+	lockAfterInactivity() {
+		const journalId = session.unlockedJournalId;
+		const dek = session.dek;
+		if (!journalId || !dek) return;
+		try {
+			for (const id of new Set([...this.#dirty, ...this.#inflight.keys()])) {
+				const entry = this.entry(id);
+				if (!entry) continue;
+				const draft = {
+					journalId,
+					row: {
+						id,
+						notebook_id: entry.notebookId,
+						entry_date: entry.entryDate,
+						created_at: entry.createdAt,
+						updated_at: entry.updatedAt,
+						title: this.#sealed(dek, entry.title, 'entry.title', id),
+						content: this.#sealed(dek, entry.content, 'entry.content', id)
+					}
+				};
+				this.#lockedDrafts.set(id, draft);
+				void this.#queueWrite(id, async () => {
+					if (this.#lockedDrafts.get(id) !== draft) return;
+					try {
+						await api.updateEntry(id, { title: draft.row.title, content: draft.row.content });
+						if (this.#lockedDrafts.get(id) === draft) this.#lockedDrafts.delete(id);
+					} catch {
+						// Restore the encrypted draft on the next unlock so autosave can retry.
+					}
+				});
+			}
+		} finally {
+			session.lock();
+			this.clearJournal();
+		}
+	}
+
 	clearJournal() {
 		for (const timer of this.#saveTimers.values()) clearTimeout(timer);
 		this.#saveTimers.clear();
 		this.#dirty.clear();
 		this.#inflight.clear();
-		this.#writes.clear();
 		this.#rebinds.clear();
 		this.#revs.clear();
 		this.#contentLoads.clear();
@@ -275,6 +312,11 @@ class JournalStore {
 		this.#nextCursor = null;
 		this.#entriesLoad += 1;
 		this.#notebooksLoad += 1;
+	}
+
+	clearSession() {
+		this.clearJournal();
+		this.#lockedDrafts.clear();
 	}
 
 	#bump(id: string) {
@@ -348,7 +390,7 @@ class JournalStore {
 					secrets.dek
 				);
 				if (created.legacy) await this.#rebindNotebook(created.notebook);
-				this.notebooks = [...this.notebooks, created.notebook];
+				if (session.dek === secrets.dek) this.notebooks = [...this.notebooks, created.notebook];
 			} catch {
 				// The journal is usable; a notebook can be added after opening it.
 			}
@@ -407,6 +449,7 @@ class JournalStore {
 			dek.fill(0);
 		}
 		const wrapped = await wrapDek(nextPassphrase, sessionDek);
+		if (session.dek !== sessionDek) throw new Error('Journal is locked.');
 		return this.updateJournal(id, {
 			keySalt: bytesToBase64(wrapped.keySalt),
 			encryptedDek: bytesToBase64(wrapped.encryptedDek)
@@ -420,6 +463,13 @@ class JournalStore {
 			base64ToBytes(journal.encryptedDek)
 		);
 		session.unlock(journal.id, dek);
+		for (const [id, draft] of this.#lockedDrafts) {
+			if (draft.journalId !== journal.id) continue;
+			const { entry } = mapFullEntry(draft.row, dek);
+			this.entries = [...this.entries.filter((item) => item.id !== id), entry];
+			this.#lockedDrafts.delete(id);
+			this.updateEntry(id, {});
+		}
 	}
 
 	async loadNotebooks(journalId: string) {
@@ -455,6 +505,7 @@ class JournalStore {
 			dek
 		);
 		if (mapped.legacy) await this.#rebindNotebook(mapped.notebook);
+		if (session.dek !== dek) throw new Error('Journal is locked.');
 		this.notebooks = [...this.notebooks, mapped.notebook];
 		return mapped.notebook;
 	}
@@ -476,6 +527,7 @@ class JournalStore {
 				: null;
 		}
 		const mapped = mapNotebook(await api.updateNotebook(id, body), dek);
+		if (session.dek !== dek) return;
 		this.notebooks = this.notebooks.map((item) => (item.id === id ? mapped.notebook : item));
 		if (mapped.legacy) void this.#rebindNotebook(mapped.notebook);
 	}
@@ -494,6 +546,7 @@ class JournalStore {
 		if (append) this.loadingMore = true;
 		else {
 			await this.flush();
+			if (session.dek !== dek) return;
 			this.hasMore = false;
 			this.#nextCursor = null;
 			this.loadingEntries = true;
@@ -506,7 +559,7 @@ class JournalStore {
 				cursor: opts.cursor,
 				order: this.entryOrder
 			});
-			if (!append && load !== this.#entriesLoad) return;
+			if (session.dek !== dek || load !== this.#entriesLoad) return;
 			const previous = new Map(this.entries.map((entry) => [entry.id, entry]));
 			const incoming = page.entries.map((row) => mapEntrySummary(row, dek, previous.get(row.id)));
 			const incomingEntries = incoming.map((item) => item.entry);
@@ -609,6 +662,7 @@ class JournalStore {
 			content: bytesToBase64(encryptText(dek, template || '', 'entry.content')),
 			entry_date: isoDate()
 		});
+		if (session.dek !== dek) throw new Error('Journal is locked.');
 		const mapped = mapFullEntry(row, dek);
 		const entry = mapped.entry;
 		const others = this.entries.filter((item) => item.notebookId !== notebookId);
@@ -714,8 +768,15 @@ class JournalStore {
 			await this.#writeEntry(id, opts);
 			return;
 		}
+		const view = this.#view;
+		await this.#queueWrite(id, async () => {
+			if (view === this.#view) await this.#writeEntry(id);
+		});
+	}
+
+	async #queueWrite(id: string, write: () => Promise<void>) {
 		const previous = this.#writes.get(id) ?? Promise.resolve();
-		const current = previous.catch(() => undefined).then(() => this.#writeEntry(id));
+		const current = previous.catch(() => undefined).then(write);
 		this.#writes.set(id, current);
 		try {
 			await current;
@@ -759,9 +820,11 @@ class JournalStore {
 			this.#setSaveStatus(id, 'error');
 			this.error = error instanceof Error ? error.message : 'Could not save.';
 		} finally {
-			const left = (this.#inflight.get(id) ?? 1) - 1;
-			if (left <= 0) this.#inflight.delete(id);
-			else this.#inflight.set(id, left);
+			if (view === this.#view) {
+				const left = (this.#inflight.get(id) ?? 1) - 1;
+				if (left <= 0) this.#inflight.delete(id);
+				else this.#inflight.set(id, left);
+			}
 		}
 	}
 
@@ -836,4 +899,4 @@ export { CryptoError };
 
 export const journal = new JournalStore();
 
-session.setAfterClear(() => journal.clearJournal());
+session.setAfterClear(() => journal.clearSession());
