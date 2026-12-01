@@ -1,5 +1,5 @@
 use anyhow::Context;
-use axum::extract::State;
+use axum::extract::{Request, State};
 use axum::response::Redirect;
 use axum::routing::get;
 use axum::{Json, Router};
@@ -149,7 +149,17 @@ fn router(state: AppState) -> Router {
         .route("/health", get(health))
         .nest("/api", user_json::router().merge(journal_json::router()))
         .fallback(get(spa::fallback))
-        .layer(TraceLayer::new_for_http())
+        .layer(
+            TraceLayer::new_for_http().make_span_with(|request: &Request| {
+                tracing::debug_span!(
+                    target: "tower_http::trace",
+                    "request",
+                    method = %request.method(),
+                    path = %request.uri().path(),
+                    version = ?request.version(),
+                )
+            }),
+        )
         .with_state(state)
 }
 
@@ -198,6 +208,38 @@ mod tests {
     use super::write_sample_env_to;
     use std::time::{SystemTime, UNIX_EPOCH};
 
+    #[tokio::test]
+    async fn request_logs_omit_query_strings() {
+        use axum::{body::Body, extract::Request, handler::Handler, routing::any_service};
+        use tracing_subscriber::util::SubscriberInitExt;
+
+        let app = super::router(db::AppState {
+            db: sqlx::postgres::PgPoolOptions::new().connect_lazy_with(Default::default()),
+            cookie_secure: false,
+            disable_user_signup: false,
+            disable_password_form: false,
+            app_origin: "http://localhost".into(),
+            google_oauth: None,
+        });
+        let request = Request::get("/api/auth/google/callback?code=test-code&state=test-state")
+            .body(Body::empty())
+            .unwrap();
+        let (reader, writer) = std::io::pipe().unwrap();
+        {
+            let _logs = tracing_subscriber::fmt()
+                .with_env_filter("tower_http=debug")
+                .with_ansi(false)
+                .with_writer(std::sync::Arc::new(writer))
+                .set_default();
+            any_service(app).call(request, ()).await;
+        }
+        let logs = std::io::read_to_string(reader).unwrap();
+        assert!(logs.contains("path=/api/auth/google/callback"));
+        assert!(!logs.contains('?'));
+        assert!(!logs.contains("test-code"));
+        assert!(!logs.contains("test-state"));
+    }
+
     #[test]
     fn writes_sample_env_then_leaves_existing_file() {
         let dir = std::env::temp_dir().join(format!(
@@ -213,11 +255,9 @@ mod tests {
 
         write_sample_env_to(&dir).expect("create");
         let first = std::fs::read_to_string(&env_path).expect("read");
-        assert!(
-            first.contains(
-                "DATABASE_URL=postgres://hushjournal:hushjournal@localhost:58417/hushjournal"
-            )
-        );
+        assert!(first.contains(
+            "DATABASE_URL=postgres://hushjournal:hushjournal@localhost:58417/hushjournal"
+        ));
         assert!(first.contains("GOOGLE_LOGIN_OAUTH2="));
         assert!(first.contains("APP_ORIGIN="));
         assert!(!first.contains("COOKIE_SECURE"));
