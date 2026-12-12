@@ -81,9 +81,12 @@ export type ApiEntry = ApiEntrySummary & {
 
 export type EntryOrder = 'asc' | 'desc';
 
+export type EntrySort = 'created' | 'entry_date';
+
 export type ApiEntryPage = {
 	entries: ApiEntrySummary[];
 	next_cursor: string | null;
+	next_cursor_date: string | null;
 };
 
 export const getAppConfig = (fetcher?: typeof fetch) =>
@@ -149,10 +152,18 @@ export const deleteNotebook = (id: string) => apiFetch<void>(notebook(id), { met
 
 export const listEntries = (
 	notebookId: string,
-	params: { cursor?: string | null; order?: EntryOrder; limit?: number } = {}
+	params: {
+		cursor?: string | null;
+		cursorDate?: string | null;
+		sort?: EntrySort;
+		order?: EntryOrder;
+		limit?: number;
+	} = {}
 ) => {
 	const search = new URLSearchParams();
 	if (params.cursor) search.set('cursor', params.cursor);
+	if (params.cursorDate) search.set('cursor_date', params.cursorDate);
+	if (params.sort) search.set('sort', params.sort);
 	if (params.order) search.set('order', params.order);
 	if (params.limit) search.set('limit', String(params.limit));
 	const query = search.toString();

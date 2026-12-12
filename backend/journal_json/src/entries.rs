@@ -5,7 +5,7 @@ use axum::{Json, Router};
 use chrono::NaiveDate;
 use db::AppState;
 use errors::AppError;
-use journal::entries::{self, Entry, EntryPage, ListOrder};
+use journal::entries::{self, Entry, EntryPage, ListOrder, ListParams, ListSort};
 use serde::Deserialize;
 use utils::UserId;
 use uuid::Uuid;
@@ -29,6 +29,9 @@ struct CreateEntry {
 #[derive(Deserialize)]
 struct ListQuery {
     cursor: Option<Uuid>,
+    cursor_date: Option<NaiveDate>,
+    #[serde(default)]
+    sort: ListSort,
     #[serde(default)]
     order: ListOrder,
     limit: Option<i64>,
@@ -50,17 +53,15 @@ async fn list(
     Path(notebook_id): Path<Uuid>,
     Query(query): Query<ListQuery>,
 ) -> Result<Json<EntryPage>, AppError> {
-    let limit = entries::list_limit(query.limit)?;
+    let params = ListParams {
+        sort: query.sort,
+        order: query.order,
+        cursor: query.cursor,
+        cursor_date: query.cursor_date,
+        limit: entries::list_limit(query.limit)?,
+    };
     Ok(Json(
-        entries::list(
-            &state.db,
-            user_id,
-            notebook_id,
-            query.cursor,
-            query.order,
-            limit,
-        )
-        .await?,
+        entries::list(&state.db, user_id, notebook_id, params).await?,
     ))
 }
 

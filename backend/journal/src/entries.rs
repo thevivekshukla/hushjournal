@@ -18,10 +18,28 @@ pub enum ListOrder {
     Asc,
 }
 
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ListSort {
+    #[default]
+    Created,
+    EntryDate,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ListParams {
+    pub sort: ListSort,
+    pub order: ListOrder,
+    pub cursor: Option<Uuid>,
+    pub cursor_date: Option<NaiveDate>,
+    pub limit: i64,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct EntryPage {
     pub entries: Vec<EntrySummary>,
     pub next_cursor: Option<Uuid>,
+    pub next_cursor_date: Option<NaiveDate>,
 }
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
@@ -75,14 +93,19 @@ pub async fn list(
     pool: &PgPool,
     user_id: Uuid,
     notebook_id: Uuid,
-    cursor: Option<Uuid>,
-    order: ListOrder,
-    limit: i64,
+    params: ListParams,
 ) -> Result<EntryPage, AppError> {
     crate::notebooks::get(pool, user_id, notebook_id).await?;
+    let ListParams {
+        sort,
+        order,
+        cursor,
+        cursor_date,
+        limit,
+    } = params;
     let fetch = limit + 1;
-    let mut entries = match (order, cursor) {
-        (ListOrder::Desc, None) => sqlx::query_as!(
+    let mut entries = match (sort, order, cursor, cursor_date) {
+        (ListSort::Created, ListOrder::Desc, None, _) => sqlx::query_as!(
             EntrySummary,
             r#"
                 SELECT id, notebook_id, title, total_size, entry_date, created_at, updated_at
@@ -97,7 +120,7 @@ pub async fn list(
         .fetch_all(pool)
         .await
         .map_err(map_db)?,
-        (ListOrder::Desc, Some(cursor)) => sqlx::query_as!(
+        (ListSort::Created, ListOrder::Desc, Some(cursor), _) => sqlx::query_as!(
             EntrySummary,
             r#"
                 SELECT id, notebook_id, title, total_size, entry_date, created_at, updated_at
@@ -113,7 +136,7 @@ pub async fn list(
         .fetch_all(pool)
         .await
         .map_err(map_db)?,
-        (ListOrder::Asc, None) => sqlx::query_as!(
+        (ListSort::Created, ListOrder::Asc, None, _) => sqlx::query_as!(
             EntrySummary,
             r#"
                 SELECT id, notebook_id, title, total_size, entry_date, created_at, updated_at
@@ -128,7 +151,7 @@ pub async fn list(
         .fetch_all(pool)
         .await
         .map_err(map_db)?,
-        (ListOrder::Asc, Some(cursor)) => sqlx::query_as!(
+        (ListSort::Created, ListOrder::Asc, Some(cursor), _) => sqlx::query_as!(
             EntrySummary,
             r#"
                 SELECT id, notebook_id, title, total_size, entry_date, created_at, updated_at
@@ -144,16 +167,91 @@ pub async fn list(
         .fetch_all(pool)
         .await
         .map_err(map_db)?,
+        (ListSort::EntryDate, _, Some(_), None) => {
+            return Err(AppError::BadRequest(
+                "cursor_date is required with sort=entry_date".into(),
+            ));
+        }
+        (ListSort::EntryDate, ListOrder::Desc, None, _) => sqlx::query_as!(
+            EntrySummary,
+            r#"
+                SELECT id, notebook_id, title, total_size, entry_date, created_at, updated_at
+                FROM entries
+                WHERE notebook_id = $1
+                ORDER BY entry_date DESC, id DESC
+                LIMIT $2
+            "#,
+            notebook_id,
+            fetch,
+        )
+        .fetch_all(pool)
+        .await
+        .map_err(map_db)?,
+        (ListSort::EntryDate, ListOrder::Desc, Some(cursor), Some(cursor_date)) => sqlx::query_as!(
+            EntrySummary,
+            r#"
+                SELECT id, notebook_id, title, total_size, entry_date, created_at, updated_at
+                FROM entries
+                WHERE notebook_id = $1 AND (entry_date, id) < ($2, $3)
+                ORDER BY entry_date DESC, id DESC
+                LIMIT $4
+            "#,
+            notebook_id,
+            cursor_date,
+            cursor,
+            fetch,
+        )
+        .fetch_all(pool)
+        .await
+        .map_err(map_db)?,
+        (ListSort::EntryDate, ListOrder::Asc, None, _) => sqlx::query_as!(
+            EntrySummary,
+            r#"
+                SELECT id, notebook_id, title, total_size, entry_date, created_at, updated_at
+                FROM entries
+                WHERE notebook_id = $1
+                ORDER BY entry_date ASC, id ASC
+                LIMIT $2
+            "#,
+            notebook_id,
+            fetch,
+        )
+        .fetch_all(pool)
+        .await
+        .map_err(map_db)?,
+        (ListSort::EntryDate, ListOrder::Asc, Some(cursor), Some(cursor_date)) => sqlx::query_as!(
+            EntrySummary,
+            r#"
+                SELECT id, notebook_id, title, total_size, entry_date, created_at, updated_at
+                FROM entries
+                WHERE notebook_id = $1 AND (entry_date, id) > ($2, $3)
+                ORDER BY entry_date ASC, id ASC
+                LIMIT $4
+            "#,
+            notebook_id,
+            cursor_date,
+            cursor,
+            fetch,
+        )
+        .fetch_all(pool)
+        .await
+        .map_err(map_db)?,
     };
-    let next_cursor = if (entries.len() as i64) > limit {
+    let last = if (entries.len() as i64) > limit {
         entries.truncate(limit as usize);
-        entries.last().map(|entry| entry.id)
+        entries.last()
     } else {
         None
+    };
+    let next_cursor = last.map(|entry| entry.id);
+    let next_cursor_date = match sort {
+        ListSort::Created => None,
+        ListSort::EntryDate => last.map(|entry| entry.entry_date),
     };
     Ok(EntryPage {
         entries,
         next_cursor,
+        next_cursor_date,
     })
 }
 

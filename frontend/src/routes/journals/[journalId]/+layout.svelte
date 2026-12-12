@@ -20,6 +20,7 @@
 	} from '$lib/journal.svelte';
 	import { session } from '$lib/session.svelte';
 	import { restoreAppTheme } from '$lib/theme';
+	import { DropdownMenu } from 'bits-ui';
 	import { untrack } from 'svelte';
 	import type { Attachment } from 'svelte/attachments';
 
@@ -136,14 +137,10 @@
 		void goto(api.journal(journalId), { replaceState: true });
 	});
 
-	function setEntryOrder(order: api.EntryOrder) {
-		if (journal.entryOrder === order) return;
-		journal.entryOrder = order;
+	function setEntrySorting(sort: api.EntrySort, order: api.EntryOrder) {
+		if (journal.entrySort === sort && journal.entryOrder === order) return;
+		journal.setEntrySorting(sort, order);
 		if (selectedNotebook) void journal.loadEntries(selectedNotebook.id);
-	}
-
-	function toggleEntryOrder() {
-		setEntryOrder(journal.entryOrder === 'desc' ? 'asc' : 'desc');
 	}
 
 	async function loadMore() {
@@ -325,6 +322,18 @@
 		return () => restoreAppTheme();
 	});
 </script>
+
+{#snippet sortOption(value: string, label: string)}
+	<DropdownMenu.RadioItem
+		{value}
+		class="flex cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-sm data-highlighted:bg-base-200"
+	>
+		{#snippet children({ checked })}
+			<span class={['icon-[lucide--check] size-4', !checked && 'invisible']}></span>
+			{label}
+		{/snippet}
+	</DropdownMenu.RadioItem>
+{/snippet}
 
 <svelte:window onkeydown={onKeydown} onpagehide={onPageHide} />
 
@@ -556,18 +565,54 @@
 						{/if}
 					</div>
 					<div class="flex shrink-0 items-center gap-1">
-						<button
-							type="button"
-							class="btn btn-circle shrink-0 btn-ghost btn-sm"
-							aria-label={journal.entryOrder === 'desc' ? 'Sort descending' : 'Sort ascending'}
-							onclick={toggleEntryOrder}
-						>
-							{#if journal.entryOrder === 'desc'}
-								<span class="icon-[lucide--arrow-down-wide-narrow] size-4"></span>
-							{:else}
-								<span class="icon-[lucide--arrow-up-narrow-wide] size-4"></span>
-							{/if}
-						</button>
+						<DropdownMenu.Root>
+							<DropdownMenu.Trigger
+								type="button"
+								class="btn btn-circle shrink-0 btn-ghost btn-sm"
+								aria-label="Sort notes"
+							>
+								{#if journal.entryOrder === 'desc'}
+									<span class="icon-[lucide--arrow-down-wide-narrow] size-4"></span>
+								{:else}
+									<span class="icon-[lucide--arrow-up-narrow-wide] size-4"></span>
+								{/if}
+							</DropdownMenu.Trigger>
+							<DropdownMenu.Portal>
+								<DropdownMenu.Content
+									class="z-50 min-w-44 rounded-xl border border-base-300 bg-base-100 p-1 shadow-lg"
+									sideOffset={8}
+									align="end"
+								>
+									<DropdownMenu.RadioGroup
+										value={journal.entrySort}
+										onValueChange={(value) =>
+											setEntrySorting(value as api.EntrySort, journal.entryOrder)}
+									>
+										<DropdownMenu.GroupHeading
+											class="px-3 pt-2 pb-1 text-xs tracking-wide text-base-content/50 uppercase"
+										>
+											Sort by
+										</DropdownMenu.GroupHeading>
+										{@render sortOption('entry_date', 'Entry date')}
+										{@render sortOption('created', 'Created')}
+									</DropdownMenu.RadioGroup>
+									<DropdownMenu.Separator class="my-1 h-px bg-base-300" />
+									<DropdownMenu.RadioGroup
+										value={journal.entryOrder}
+										onValueChange={(value) =>
+											setEntrySorting(journal.entrySort, value as api.EntryOrder)}
+									>
+										<DropdownMenu.GroupHeading
+											class="px-3 pt-2 pb-1 text-xs tracking-wide text-base-content/50 uppercase"
+										>
+											Order
+										</DropdownMenu.GroupHeading>
+										{@render sortOption('desc', 'Newest first')}
+										{@render sortOption('asc', 'Oldest first')}
+									</DropdownMenu.RadioGroup>
+								</DropdownMenu.Content>
+							</DropdownMenu.Portal>
+						</DropdownMenu.Root>
 						<button
 							type="button"
 							class="btn shrink-0 rounded-full btn-neutral btn-sm"

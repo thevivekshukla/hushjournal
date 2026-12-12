@@ -74,6 +74,26 @@ export const NOTEBOOK_ICONS = [
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const SAVE_DELAY_MS = 1_000;
+const ENTRY_SORTS: readonly api.EntrySort[] = ['created', 'entry_date'];
+const ENTRY_ORDERS: readonly api.EntryOrder[] = ['desc', 'asc'];
+
+function storedChoice<T extends string>(key: string, allowed: readonly T[]): T {
+	try {
+		const stored = localStorage.getItem(key);
+		if (allowed.includes(stored as T)) return stored as T;
+	} catch {
+		// Fall back to the default when storage is unavailable.
+	}
+	return allowed[0];
+}
+
+function storeChoice(key: string, value: string) {
+	try {
+		localStorage.setItem(key, value);
+	} catch {
+		// The choice still applies for this session.
+	}
+}
 
 export function isoDate(date = new Date()) {
 	const year = date.getFullYear();
@@ -221,7 +241,8 @@ class JournalStore {
 	loadingMore = $state(false);
 	hasMore = $state(false);
 	notebooksLoadedFor = $state<string | null>(null);
-	entryOrder = $state<api.EntryOrder>('desc');
+	entrySort = $state<api.EntrySort>(storedChoice('entrySort', ENTRY_SORTS));
+	entryOrder = $state<api.EntryOrder>(storedChoice('entryOrder', ENTRY_ORDERS));
 	error = $state<string | null>(null);
 	#saveTimers = new Map<string, ReturnType<typeof setTimeout>>();
 	#dirty = new Set<string>();
@@ -231,7 +252,7 @@ class JournalStore {
 	#rebinds = new Set<string>();
 	#revs = new Map<string, number>();
 	#contentLoads = new Map<string, Promise<Entry | null>>();
-	#nextCursor: string | null = null;
+	#nextCursor: { id: string; date: string | null } | null = null;
 	#entriesLoad = 0;
 	#notebooksLoad = 0;
 	#view = 0;
@@ -245,10 +266,22 @@ class JournalStore {
 	}
 
 	entriesFor(notebookId: string) {
-		const sign = this.entryOrder === 'asc' ? 1 : -1;
 		return this.entries
 			.filter((entry) => entry.notebookId === notebookId)
-			.toSorted((a, b) => sign * a.id.localeCompare(b.id));
+			.toSorted((a, b) => this.#compareEntries(a, b));
+	}
+
+	setEntrySorting(sort: api.EntrySort, order: api.EntryOrder) {
+		this.entrySort = sort;
+		this.entryOrder = order;
+		storeChoice('entrySort', sort);
+		storeChoice('entryOrder', order);
+	}
+
+	#compareEntries(a: Entry, b: Entry) {
+		const sign = this.entryOrder === 'asc' ? 1 : -1;
+		const byDate = this.entrySort === 'entry_date' ? a.entryDate.localeCompare(b.entryDate) : 0;
+		return sign * (byDate || a.id.localeCompare(b.id));
 	}
 
 	entry(id: string) {
@@ -539,7 +572,10 @@ class JournalStore {
 		this.entries = this.entries.filter((entry) => entry.notebookId !== id);
 	}
 
-	async loadEntries(notebookId: string, opts: { cursor?: string | null; append?: boolean } = {}) {
+	async loadEntries(
+		notebookId: string,
+		opts: { cursor?: { id: string; date: string | null } | null; append?: boolean } = {}
+	) {
 		const dek = session.dek;
 		if (!dek) return;
 		const append = opts.append ?? false;
@@ -556,7 +592,9 @@ class JournalStore {
 		this.error = null;
 		try {
 			const page = await api.listEntries(notebookId, {
-				cursor: opts.cursor,
+				cursor: opts.cursor?.id,
+				cursorDate: opts.cursor?.date,
+				sort: this.entrySort,
 				order: this.entryOrder
 			});
 			if (session.dek !== dek || load !== this.#entriesLoad) return;
@@ -582,7 +620,9 @@ class JournalStore {
 					...kept
 				];
 			}
-			this.#nextCursor = page.next_cursor;
+			this.#nextCursor = page.next_cursor
+				? { id: page.next_cursor, date: page.next_cursor_date }
+				: null;
 			this.hasMore = page.next_cursor != null;
 			for (const item of incoming) {
 				if (item.legacyTitle) void this.#rebindEntry(item.entry, { title: true });
@@ -667,10 +707,9 @@ class JournalStore {
 		const entry = mapped.entry;
 		const others = this.entries.filter((item) => item.notebookId !== notebookId);
 		const loaded = this.entries.filter((item) => item.notebookId === notebookId);
-		const sign = this.entryOrder === 'asc' ? 1 : -1;
 		this.entries = [
 			...others,
-			...[...loaded, entry].toSorted((a, b) => sign * a.id.localeCompare(b.id))
+			...[...loaded, entry].toSorted((a, b) => this.#compareEntries(a, b))
 		];
 		if (mapped.legacyTitle || mapped.legacyContent) {
 			await this.#rebindEntry(entry, {
