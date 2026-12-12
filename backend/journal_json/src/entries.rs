@@ -24,6 +24,8 @@ struct CreateEntry {
     content: Vec<u8>,
     #[serde(default)]
     entry_date: Option<NaiveDate>,
+    #[serde(default)]
+    tag_ids: Vec<Uuid>,
 }
 
 #[derive(Deserialize)]
@@ -34,7 +36,19 @@ struct ListQuery {
     sort: ListSort,
     #[serde(default)]
     order: ListOrder,
+    /// Comma-separated tag ids; entries must have all of them.
+    tags: Option<String>,
     limit: Option<i64>,
+}
+
+fn parse_tag_ids(value: Option<&str>) -> Result<Vec<Uuid>, AppError> {
+    value
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(|id| Uuid::parse_str(id).map_err(|_| AppError::BadRequest("invalid tag id".into())))
+        .collect()
 }
 
 #[derive(Deserialize)]
@@ -58,6 +72,7 @@ async fn list(
         order: query.order,
         cursor: query.cursor,
         cursor_date: query.cursor_date,
+        tag_ids: parse_tag_ids(query.tags.as_deref())?,
         limit: entries::list_limit(query.limit)?,
     };
     Ok(Json(
@@ -86,6 +101,7 @@ async fn create(
         &body.title,
         &body.content,
         body.entry_date,
+        &body.tag_ids,
     )
     .await?;
     tracing::info!(

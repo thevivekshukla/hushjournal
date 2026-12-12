@@ -5,7 +5,7 @@ use sqlx::PgPool;
 use utils::generate_uuid;
 use uuid::Uuid;
 
-use crate::{ENTRY_CONTENT_MAX, ENTRY_TITLE_MAX, map_db, require_bytes_max};
+use crate::{ENTRY_CONTENT_MAX, ENTRY_TITLE_MAX, TAG_FILTER_MAX, map_db, require_bytes_max};
 
 pub const ENTRY_LIST_DEFAULT_LIMIT: i64 = 50;
 pub const ENTRY_LIST_MAX_LIMIT: i64 = 100;
@@ -26,12 +26,14 @@ pub enum ListSort {
     EntryDate,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct ListParams {
     pub sort: ListSort,
     pub order: ListOrder,
     pub cursor: Option<Uuid>,
     pub cursor_date: Option<NaiveDate>,
+    /// Entries must have every one of these tags. Empty means no filter.
+    pub tag_ids: Vec<Uuid>,
     pub limit: i64,
 }
 
@@ -52,6 +54,7 @@ pub struct Entry {
     pub content: Vec<u8>,
     pub total_size: i64,
     pub entry_date: NaiveDate,
+    pub tag_ids: Vec<Uuid>,
     pub created_at: DateTime<Utc>,
     pub updated_at: Option<DateTime<Utc>>,
 }
@@ -64,6 +67,7 @@ pub struct EntrySummary {
     pub title: Vec<u8>,
     pub total_size: i64,
     pub entry_date: NaiveDate,
+    pub tag_ids: Vec<Uuid>,
     pub created_at: DateTime<Utc>,
     pub updated_at: Option<DateTime<Utc>>,
 }
@@ -101,20 +105,32 @@ pub async fn list(
         order,
         cursor,
         cursor_date,
+        mut tag_ids,
         limit,
     } = params;
+    tag_ids.sort();
+    tag_ids.dedup();
+    if tag_ids.len() > TAG_FILTER_MAX {
+        return Err(AppError::BadRequest("too many tags in filter".into()));
+    }
     let fetch = limit + 1;
     let mut entries = match (sort, order, cursor, cursor_date) {
         (ListSort::Created, ListOrder::Desc, None, _) => sqlx::query_as!(
             EntrySummary,
             r#"
-                SELECT id, notebook_id, title, total_size, entry_date, created_at, updated_at
-                FROM entries
-                WHERE notebook_id = $1
-                ORDER BY id DESC
-                LIMIT $2
+                SELECT e.id, e.notebook_id, e.title, e.total_size, e.entry_date,
+                    ARRAY(
+                        SELECT et.tag_id FROM entry_tags et WHERE et.entry_id = e.id ORDER BY et.tag_id
+                    ) AS "tag_ids!",
+                    e.created_at, e.updated_at
+                FROM entries e
+                WHERE e.notebook_id = $1
+                    AND $2::uuid[] <@ ARRAY(SELECT et.tag_id FROM entry_tags et WHERE et.entry_id = e.id)
+                ORDER BY e.id DESC
+                LIMIT $3
             "#,
             notebook_id,
+            &tag_ids,
             fetch,
         )
         .fetch_all(pool)
@@ -123,13 +139,20 @@ pub async fn list(
         (ListSort::Created, ListOrder::Desc, Some(cursor), _) => sqlx::query_as!(
             EntrySummary,
             r#"
-                SELECT id, notebook_id, title, total_size, entry_date, created_at, updated_at
-                FROM entries
-                WHERE notebook_id = $1 AND id < $2
-                ORDER BY id DESC
-                LIMIT $3
+                SELECT e.id, e.notebook_id, e.title, e.total_size, e.entry_date,
+                    ARRAY(
+                        SELECT et.tag_id FROM entry_tags et WHERE et.entry_id = e.id ORDER BY et.tag_id
+                    ) AS "tag_ids!",
+                    e.created_at, e.updated_at
+                FROM entries e
+                WHERE e.notebook_id = $1
+                    AND $2::uuid[] <@ ARRAY(SELECT et.tag_id FROM entry_tags et WHERE et.entry_id = e.id)
+                    AND e.id < $3
+                ORDER BY e.id DESC
+                LIMIT $4
             "#,
             notebook_id,
+            &tag_ids,
             cursor,
             fetch,
         )
@@ -139,13 +162,19 @@ pub async fn list(
         (ListSort::Created, ListOrder::Asc, None, _) => sqlx::query_as!(
             EntrySummary,
             r#"
-                SELECT id, notebook_id, title, total_size, entry_date, created_at, updated_at
-                FROM entries
-                WHERE notebook_id = $1
-                ORDER BY id ASC
-                LIMIT $2
+                SELECT e.id, e.notebook_id, e.title, e.total_size, e.entry_date,
+                    ARRAY(
+                        SELECT et.tag_id FROM entry_tags et WHERE et.entry_id = e.id ORDER BY et.tag_id
+                    ) AS "tag_ids!",
+                    e.created_at, e.updated_at
+                FROM entries e
+                WHERE e.notebook_id = $1
+                    AND $2::uuid[] <@ ARRAY(SELECT et.tag_id FROM entry_tags et WHERE et.entry_id = e.id)
+                ORDER BY e.id ASC
+                LIMIT $3
             "#,
             notebook_id,
+            &tag_ids,
             fetch,
         )
         .fetch_all(pool)
@@ -154,13 +183,20 @@ pub async fn list(
         (ListSort::Created, ListOrder::Asc, Some(cursor), _) => sqlx::query_as!(
             EntrySummary,
             r#"
-                SELECT id, notebook_id, title, total_size, entry_date, created_at, updated_at
-                FROM entries
-                WHERE notebook_id = $1 AND id > $2
-                ORDER BY id ASC
-                LIMIT $3
+                SELECT e.id, e.notebook_id, e.title, e.total_size, e.entry_date,
+                    ARRAY(
+                        SELECT et.tag_id FROM entry_tags et WHERE et.entry_id = e.id ORDER BY et.tag_id
+                    ) AS "tag_ids!",
+                    e.created_at, e.updated_at
+                FROM entries e
+                WHERE e.notebook_id = $1
+                    AND $2::uuid[] <@ ARRAY(SELECT et.tag_id FROM entry_tags et WHERE et.entry_id = e.id)
+                    AND e.id > $3
+                ORDER BY e.id ASC
+                LIMIT $4
             "#,
             notebook_id,
+            &tag_ids,
             cursor,
             fetch,
         )
@@ -175,13 +211,19 @@ pub async fn list(
         (ListSort::EntryDate, ListOrder::Desc, None, _) => sqlx::query_as!(
             EntrySummary,
             r#"
-                SELECT id, notebook_id, title, total_size, entry_date, created_at, updated_at
-                FROM entries
-                WHERE notebook_id = $1
-                ORDER BY entry_date DESC, id DESC
-                LIMIT $2
+                SELECT e.id, e.notebook_id, e.title, e.total_size, e.entry_date,
+                    ARRAY(
+                        SELECT et.tag_id FROM entry_tags et WHERE et.entry_id = e.id ORDER BY et.tag_id
+                    ) AS "tag_ids!",
+                    e.created_at, e.updated_at
+                FROM entries e
+                WHERE e.notebook_id = $1
+                    AND $2::uuid[] <@ ARRAY(SELECT et.tag_id FROM entry_tags et WHERE et.entry_id = e.id)
+                ORDER BY e.entry_date DESC, e.id DESC
+                LIMIT $3
             "#,
             notebook_id,
+            &tag_ids,
             fetch,
         )
         .fetch_all(pool)
@@ -190,13 +232,20 @@ pub async fn list(
         (ListSort::EntryDate, ListOrder::Desc, Some(cursor), Some(cursor_date)) => sqlx::query_as!(
             EntrySummary,
             r#"
-                SELECT id, notebook_id, title, total_size, entry_date, created_at, updated_at
-                FROM entries
-                WHERE notebook_id = $1 AND (entry_date, id) < ($2, $3)
-                ORDER BY entry_date DESC, id DESC
-                LIMIT $4
+                SELECT e.id, e.notebook_id, e.title, e.total_size, e.entry_date,
+                    ARRAY(
+                        SELECT et.tag_id FROM entry_tags et WHERE et.entry_id = e.id ORDER BY et.tag_id
+                    ) AS "tag_ids!",
+                    e.created_at, e.updated_at
+                FROM entries e
+                WHERE e.notebook_id = $1
+                    AND $2::uuid[] <@ ARRAY(SELECT et.tag_id FROM entry_tags et WHERE et.entry_id = e.id)
+                    AND (e.entry_date, e.id) < ($3, $4)
+                ORDER BY e.entry_date DESC, e.id DESC
+                LIMIT $5
             "#,
             notebook_id,
+            &tag_ids,
             cursor_date,
             cursor,
             fetch,
@@ -207,13 +256,19 @@ pub async fn list(
         (ListSort::EntryDate, ListOrder::Asc, None, _) => sqlx::query_as!(
             EntrySummary,
             r#"
-                SELECT id, notebook_id, title, total_size, entry_date, created_at, updated_at
-                FROM entries
-                WHERE notebook_id = $1
-                ORDER BY entry_date ASC, id ASC
-                LIMIT $2
+                SELECT e.id, e.notebook_id, e.title, e.total_size, e.entry_date,
+                    ARRAY(
+                        SELECT et.tag_id FROM entry_tags et WHERE et.entry_id = e.id ORDER BY et.tag_id
+                    ) AS "tag_ids!",
+                    e.created_at, e.updated_at
+                FROM entries e
+                WHERE e.notebook_id = $1
+                    AND $2::uuid[] <@ ARRAY(SELECT et.tag_id FROM entry_tags et WHERE et.entry_id = e.id)
+                ORDER BY e.entry_date ASC, e.id ASC
+                LIMIT $3
             "#,
             notebook_id,
+            &tag_ids,
             fetch,
         )
         .fetch_all(pool)
@@ -222,13 +277,20 @@ pub async fn list(
         (ListSort::EntryDate, ListOrder::Asc, Some(cursor), Some(cursor_date)) => sqlx::query_as!(
             EntrySummary,
             r#"
-                SELECT id, notebook_id, title, total_size, entry_date, created_at, updated_at
-                FROM entries
-                WHERE notebook_id = $1 AND (entry_date, id) > ($2, $3)
-                ORDER BY entry_date ASC, id ASC
-                LIMIT $4
+                SELECT e.id, e.notebook_id, e.title, e.total_size, e.entry_date,
+                    ARRAY(
+                        SELECT et.tag_id FROM entry_tags et WHERE et.entry_id = e.id ORDER BY et.tag_id
+                    ) AS "tag_ids!",
+                    e.created_at, e.updated_at
+                FROM entries e
+                WHERE e.notebook_id = $1
+                    AND $2::uuid[] <@ ARRAY(SELECT et.tag_id FROM entry_tags et WHERE et.entry_id = e.id)
+                    AND (e.entry_date, e.id) > ($3, $4)
+                ORDER BY e.entry_date ASC, e.id ASC
+                LIMIT $5
             "#,
             notebook_id,
+            &tag_ids,
             cursor_date,
             cursor,
             fetch,
@@ -260,6 +322,9 @@ pub async fn get(pool: &PgPool, user_id: Uuid, id: Uuid) -> Result<Entry, AppErr
         Entry,
         r#"
             SELECT e.id, e.notebook_id, e.title, e.content, e.total_size, e.entry_date,
+                ARRAY(
+                    SELECT et.tag_id FROM entry_tags et WHERE et.entry_id = e.id ORDER BY et.tag_id
+                ) AS "tag_ids!",
                 e.created_at, e.updated_at
             FROM entries e
             JOIN notebooks s ON s.id = e.notebook_id
@@ -282,11 +347,14 @@ pub async fn create(
     title: &[u8],
     content: &[u8],
     entry_date: Option<NaiveDate>,
+    tag_ids: &[Uuid],
 ) -> Result<Entry, AppError> {
     validate_title(title)?;
     validate_content(content)?;
+    let tag_ids = crate::tags::normalize_tag_ids(tag_ids)?;
 
-    sqlx::query_as!(
+    let mut tx = pool.begin().await.map_err(map_db)?;
+    let mut entry = sqlx::query_as!(
         Entry,
         r#"
             INSERT INTO entries (id, notebook_id, title, content, entry_date)
@@ -294,7 +362,8 @@ pub async fn create(
             FROM notebooks s
             JOIN journals w ON w.id = s.journal_id
             WHERE s.id = $2 AND w.user_id = $6
-            RETURNING id, notebook_id, title, content, total_size, entry_date, created_at, updated_at
+            RETURNING id, notebook_id, title, content, total_size, entry_date,
+                '{}'::uuid[] AS "tag_ids!", created_at, updated_at
         "#,
         generate_uuid(),
         notebook_id,
@@ -303,10 +372,14 @@ pub async fn create(
         entry_date,
         user_id,
     )
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(map_db)?
-    .ok_or(AppError::NotFound)
+    .ok_or(AppError::NotFound)?;
+    crate::tags::link_entry_tags(&mut tx, entry.id, &tag_ids).await?;
+    tx.commit().await.map_err(map_db)?;
+    entry.tag_ids = tag_ids;
+    Ok(entry)
 }
 
 pub async fn update(

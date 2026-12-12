@@ -65,7 +65,7 @@
 
 {#if entry?.contentLoaded}
 	{#key entry.id}
-		<EntryEditor {entry} onDelete={() => (deleteOpen = true)} />
+		<EntryEditor {entry} {journalId} onDelete={() => (deleteOpen = true)} />
 	{/key}
 {:else}
 	<div class="flex flex-1 items-center justify-center">

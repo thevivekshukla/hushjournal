@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n                SELECT id, notebook_id, title, total_size, entry_date, created_at, updated_at\n                FROM entries\n                WHERE notebook_id = $1 AND id > $2\n                ORDER BY id ASC\n                LIMIT $3\n            ",
+  "query": "\n                SELECT e.id, e.notebook_id, e.title, e.total_size, e.entry_date,\n                    ARRAY(\n                        SELECT et.tag_id FROM entry_tags et WHERE et.entry_id = e.id ORDER BY et.tag_id\n                    ) AS \"tag_ids!\",\n                    e.created_at, e.updated_at\n                FROM entries e\n                WHERE e.notebook_id = $1\n                    AND $2::uuid[] <@ ARRAY(SELECT et.tag_id FROM entry_tags et WHERE et.entry_id = e.id)\n                    AND (e.entry_date, e.id) > ($3, $4)\n                ORDER BY e.entry_date ASC, e.id ASC\n                LIMIT $5\n            ",
   "describe": {
     "columns": [
       {
@@ -60,6 +60,12 @@
       },
       {
         "ordinal": 5,
+        "name": "tag_ids!",
+        "type_info": "UuidArray",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -70,7 +76,7 @@
         }
       },
       {
-        "ordinal": 6,
+        "ordinal": 7,
         "name": "updated_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -84,6 +90,8 @@
     "parameters": {
       "Left": [
         "Uuid",
+        "UuidArray",
+        "Date",
         "Uuid",
         "Int8"
       ]
@@ -94,9 +102,10 @@
       false,
       false,
       false,
+      null,
       false,
       true
     ]
   },
-  "hash": "5f07b42b45454301ca1049160701b14dfe3c4a3b9a314a0d36ba5260daabae4b"
+  "hash": "20550a0179089b59d7a42929eedb0b72da3870db14dbaee84c2af333fb2385fa"
 }

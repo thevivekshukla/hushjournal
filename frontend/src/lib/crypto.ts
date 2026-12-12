@@ -1,6 +1,9 @@
 import { gcmsiv } from '@noble/ciphers/aes.js';
 import { randomBytes } from '@noble/ciphers/utils.js';
 import { argon2idAsync } from '@noble/hashes/argon2.js';
+import { hkdf } from '@noble/hashes/hkdf.js';
+import { hmac } from '@noble/hashes/hmac.js';
+import { sha256 } from '@noble/hashes/sha2.js';
 
 const VERSION = 1;
 const NONCE_LEN = 12;
@@ -9,7 +12,7 @@ const DEK_LEN = 32;
 const ARGON2 = { t: 3, m: 65_536, p: 1, dkLen: DEK_LEN, asyncTick: 16 } as const;
 
 export type Purpose =
-	'dek' | 'notebook.name' | 'notebook.template' | 'entry.title' | 'entry.content';
+	'dek' | 'notebook.name' | 'notebook.template' | 'entry.title' | 'entry.content' | 'tag.label';
 
 export class CryptoError extends Error {
 	constructor(message = 'Could not decrypt') {
@@ -86,6 +89,23 @@ export function decryptText(
 		if (!(error instanceof CryptoError)) throw error;
 	}
 	return { text: decoder.decode(decryptBytes(key, blob, purpose)), legacy: true };
+}
+
+export function normalizeTagLabel(label: string) {
+	return label.trim().normalize('NFC').toLowerCase();
+}
+
+/**
+ * Keyed so the server can match equal labels within a journal but cannot test guesses.
+ * Never replace this with a plain hash of the label.
+ */
+export function tagLabelHash(dek: Uint8Array, label: string): Uint8Array {
+	const key = hkdf(sha256, dek, undefined, encoder.encode('hushjournal:v1:tag.label_hash'), 32);
+	try {
+		return hmac(sha256, key, encoder.encode(normalizeTagLabel(label)));
+	} finally {
+		key.fill(0);
+	}
 }
 
 export async function wrapDek(passphrase: string, dek: Uint8Array) {

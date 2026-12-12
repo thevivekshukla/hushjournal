@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            DELETE FROM tags t\n            USING journals w\n            WHERE t.id = $1 AND t.journal_id = w.id AND w.user_id = $2\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0eb7429cc7a82b115830563562a32cd2aab98ba70e58eeac858a1ac036c86aa8"
+}

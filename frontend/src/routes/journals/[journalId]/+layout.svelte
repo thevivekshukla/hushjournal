@@ -10,6 +10,7 @@
 	import UserMenu from '$lib/components/UserMenu.svelte';
 	import JournalEditModal from '$lib/components/JournalEditModal.svelte';
 	import NotebookTemplateModal from '$lib/components/NotebookTemplateModal.svelte';
+	import TagsModal from '$lib/components/TagsModal.svelte';
 	import {
 		CryptoError,
 		NOTEBOOK_ICONS,
@@ -37,6 +38,7 @@
 	let templateDraft = $state('');
 	let deleteNotebookOpen = $state(false);
 	let journalEditOpen = $state(false);
+	let tagsOpen = $state(false);
 	let editName = $state('');
 	let editHint = $state('');
 	let editMask = $state(false);
@@ -58,6 +60,8 @@
 		notebookId ? (notebooks.find((notebook) => notebook.id === notebookId) ?? null) : null
 	);
 	const entries = $derived(selectedNotebook ? journal.entriesFor(selectedNotebook.id) : []);
+	const journalTags = $derived(journal.tagsFor(journalId));
+	const filterTags = $derived(journalTags.filter((tag) => journal.tagFilter.includes(tag.id)));
 	const maskOn = $derived(activeJournal?.mask === true);
 	const journalThemeId = $derived(activeJournal?.theme || undefined);
 	const unlocked = $derived(
@@ -117,14 +121,16 @@
 		const id = journalId;
 		untrack(() => {
 			void journal.loadNotebooks(id);
+			void journal.loadTags(id);
 		});
 	});
 
 	$effect(() => {
 		const id = selectedNotebook?.id;
+		const tags = journal.tagFilter;
 		if (!id) return;
 		untrack(() => {
-			void journal.loadEntries(id);
+			void journal.loadEntries(id, { tags });
 		});
 	});
 
@@ -141,6 +147,10 @@
 		if (journal.entrySort === sort && journal.entryOrder === order) return;
 		journal.setEntrySorting(sort, order);
 		if (selectedNotebook) void journal.loadEntries(selectedNotebook.id);
+	}
+
+	function setTagFilter(tagIds: string[]) {
+		journal.tagFilter = tagIds;
 	}
 
 	async function loadMore() {
@@ -613,6 +623,72 @@
 								</DropdownMenu.Content>
 							</DropdownMenu.Portal>
 						</DropdownMenu.Root>
+						<DropdownMenu.Root>
+							<DropdownMenu.Trigger
+								type="button"
+								class={[
+									'btn btn-circle shrink-0 btn-sm',
+									filterTags.length > 0 ? 'btn-neutral' : 'btn-ghost'
+								]}
+								aria-label="Filter by tags"
+							>
+								<span class="icon-[lucide--tag] size-4"></span>
+							</DropdownMenu.Trigger>
+							<DropdownMenu.Portal>
+								<DropdownMenu.Content
+									class="z-50 max-h-80 min-w-48 scrollbar-thin overflow-y-auto rounded-xl border border-base-300 bg-base-100 p-1 shadow-lg"
+									sideOffset={8}
+									align="end"
+								>
+									<DropdownMenu.CheckboxGroup
+										value={journal.tagFilter}
+										onValueChange={setTagFilter}
+									>
+										<DropdownMenu.GroupHeading
+											class="px-3 pt-2 pb-1 text-xs tracking-wide text-base-content/50 uppercase"
+										>
+											Notes with all of
+										</DropdownMenu.GroupHeading>
+										{#each journalTags as tag (tag.id)}
+											<DropdownMenu.CheckboxItem
+												value={tag.id}
+												closeOnSelect={false}
+												class="flex cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-sm data-highlighted:bg-base-200"
+											>
+												{#snippet children({ checked })}
+													<span
+														class={[
+															'icon-[lucide--check] size-4 shrink-0',
+															!checked && 'invisible'
+														]}
+													></span>
+													<span class="truncate">{tag.label}</span>
+												{/snippet}
+											</DropdownMenu.CheckboxItem>
+										{:else}
+											<p class="px-3 py-2 text-sm text-base-content/60">No tags yet.</p>
+										{/each}
+									</DropdownMenu.CheckboxGroup>
+									<DropdownMenu.Separator class="my-1 h-px bg-base-300" />
+									{#if filterTags.length > 0}
+										<DropdownMenu.Item
+											class="flex cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-sm data-highlighted:bg-base-200"
+											onSelect={() => setTagFilter([])}
+										>
+											<span class="icon-[lucide--x] size-4"></span>
+											Clear filter
+										</DropdownMenu.Item>
+									{/if}
+									<DropdownMenu.Item
+										class="flex cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-sm data-highlighted:bg-base-200"
+										onSelect={() => (tagsOpen = true)}
+									>
+										<span class="icon-[lucide--settings-2] size-4"></span>
+										Manage tags…
+									</DropdownMenu.Item>
+								</DropdownMenu.Content>
+							</DropdownMenu.Portal>
+						</DropdownMenu.Root>
 						<button
 							type="button"
 							class="btn shrink-0 rounded-full btn-neutral btn-sm"
@@ -624,6 +700,21 @@
 						</button>
 					</div>
 				</div>
+				{#if filterTags.length > 0}
+					<div class="flex flex-wrap gap-1.5 px-3 pb-2">
+						{#each filterTags as tag (tag.id)}
+							<button
+								type="button"
+								class="badge cursor-pointer gap-1 badge-sm badge-neutral"
+								aria-label="Stop filtering by {tag.label}"
+								onclick={() => setTagFilter(journal.tagFilter.filter((id) => id !== tag.id))}
+							>
+								<span class="max-w-32 truncate">{tag.label}</span>
+								<span class="icon-[lucide--x] size-3"></span>
+							</button>
+						{/each}
+					</div>
+				{/if}
 				<div class="flex-1 scrollbar-thin overflow-y-auto px-2 pb-4">
 					{#if journal.loadingEntries && entries.length === 0}
 						<div class="flex h-full items-center justify-center py-16">
@@ -653,7 +744,9 @@
 							</a>
 						{:else}
 							<p class="px-3 py-8 text-sm text-base-content/60">
-								{#if selectedNotebook}
+								{#if selectedNotebook && filterTags.length > 0}
+									No entries with these tags.
+								{:else if selectedNotebook}
 									No entries yet. Press <kbd class="kbd kbd-sm">n</kbd> or Note.
 								{:else}
 									Pick a notebook to see notes.
@@ -841,6 +934,10 @@
 		</button>
 	{/snippet}
 </Modal>
+
+{#if tagsOpen}
+	<TagsModal bind:open={tagsOpen} {journalId} theme={journalThemeId} />
+{/if}
 
 <JournalEditModal
 	bind:open={journalEditOpen}

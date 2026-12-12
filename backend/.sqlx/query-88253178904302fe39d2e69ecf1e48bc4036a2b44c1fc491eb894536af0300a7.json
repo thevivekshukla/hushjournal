@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n                SELECT id, notebook_id, title, total_size, entry_date, created_at, updated_at\n                FROM entries\n                WHERE notebook_id = $1\n                ORDER BY id ASC\n                LIMIT $2\n            ",
+  "query": "\n            SELECT id, journal_id, label, label_hash, created_at, updated_at\n            FROM tags\n            WHERE journal_id = $1 AND label_hash = $2\n        ",
   "describe": {
     "columns": [
       {
@@ -9,73 +9,62 @@
         "type_info": "Uuid",
         "origin": {
           "Table": {
-            "table": "entries",
+            "table": "tags",
             "name": "id"
           }
         }
       },
       {
         "ordinal": 1,
-        "name": "notebook_id",
+        "name": "journal_id",
         "type_info": "Uuid",
         "origin": {
           "Table": {
-            "table": "entries",
-            "name": "notebook_id"
+            "table": "tags",
+            "name": "journal_id"
           }
         }
       },
       {
         "ordinal": 2,
-        "name": "title",
+        "name": "label",
         "type_info": "Bytea",
         "origin": {
           "Table": {
-            "table": "entries",
-            "name": "title"
+            "table": "tags",
+            "name": "label"
           }
         }
       },
       {
         "ordinal": 3,
-        "name": "total_size",
-        "type_info": "Int8",
+        "name": "label_hash",
+        "type_info": "Bytea",
         "origin": {
           "Table": {
-            "table": "entries",
-            "name": "total_size"
+            "table": "tags",
+            "name": "label_hash"
           }
         }
       },
       {
         "ordinal": 4,
-        "name": "entry_date",
-        "type_info": "Date",
-        "origin": {
-          "Table": {
-            "table": "entries",
-            "name": "entry_date"
-          }
-        }
-      },
-      {
-        "ordinal": 5,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
           "Table": {
-            "table": "entries",
+            "table": "tags",
             "name": "created_at"
           }
         }
       },
       {
-        "ordinal": 6,
+        "ordinal": 5,
         "name": "updated_at",
         "type_info": "Timestamptz",
         "origin": {
           "Table": {
-            "table": "entries",
+            "table": "tags",
             "name": "updated_at"
           }
         }
@@ -84,7 +73,7 @@
     "parameters": {
       "Left": [
         "Uuid",
-        "Int8"
+        "Bytea"
       ]
     },
     "nullable": [
@@ -93,9 +82,8 @@
       false,
       false,
       false,
-      false,
       true
     ]
   },
-  "hash": "0f34a1a83448d31bcac5874afea748f7d435922a7e39fc96bd1e4d646491114e"
+  "hash": "88253178904302fe39d2e69ecf1e48bc4036a2b44c1fc491eb894536af0300a7"
 }

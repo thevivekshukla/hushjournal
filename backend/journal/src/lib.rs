@@ -3,6 +3,7 @@ pub mod entries;
 pub mod journals;
 pub mod notebooks;
 pub mod sizes;
+pub mod tags;
 
 pub use bytes::{b64, b64_clearable, b64_nullable, b64_opt};
 
@@ -39,6 +40,10 @@ pub const ENCRYPTED_DEK_MAX: usize = 8192;
 pub const NOTEBOOK_NAME_MAX: usize = 256;
 pub const ENTRY_TITLE_MAX: usize = 1024;
 pub const ENTRY_CONTENT_MAX: usize = 5 * 1024 * 1024;
+pub const TAG_LABEL_MAX: usize = 256;
+pub const TAG_LABEL_HASH_LEN: usize = 32;
+pub const ENTRY_TAGS_MAX: usize = 50;
+pub const TAG_FILTER_MAX: usize = 20;
 
 pub(crate) fn require_bytes(value: &[u8], field: &str) -> Result<(), AppError> {
     if value.is_empty() {
@@ -82,6 +87,10 @@ fn check_violation_message(message: &str) -> String {
         "entry title is too long".into()
     } else if message.contains("entries_content_len") {
         "entry content is too large".into()
+    } else if message.contains("tags_label_hash_len") {
+        "label_hash must be 32 bytes".into()
+    } else if message.contains("tags_label_len") {
+        "tag label is too long".into()
     } else if message.contains("violates check constraint") {
         "invalid request".into()
     } else {
