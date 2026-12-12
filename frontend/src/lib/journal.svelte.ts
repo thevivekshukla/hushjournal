@@ -8,6 +8,8 @@ import {
 	decryptText,
 	encryptText,
 	equalBytes,
+	normalizeTagLabel,
+	tagLabelHash,
 	unlockDek,
 	wrapDek,
 	type Purpose
@@ -49,8 +51,15 @@ export type Entry = {
 	contentLoaded: boolean;
 	saveStatus: SaveStatus;
 	entryDate: string;
+	tagIds: string[];
 	createdAt: string;
 	updatedAt: string | null;
+};
+
+export type Tag = {
+	id: string;
+	journalId: string;
+	label: string;
 };
 
 export const NOTEBOOK_ICONS = [
@@ -178,6 +187,14 @@ function mapNotebook(
 	};
 }
 
+function mapTag(row: api.ApiTag, dek: Uint8Array): { tag: Tag; legacy: boolean } {
+	const opened = openField(dek, row.label, 'tag.label', row.id);
+	return {
+		tag: { id: row.id, journalId: row.journal_id, label: opened?.text ?? 'Unable to decrypt' },
+		legacy: opened?.legacy ?? false
+	};
+}
+
 function mapEntrySummary(
 	row: api.ApiEntrySummary,
 	dek: Uint8Array,
@@ -195,6 +212,7 @@ function mapEntrySummary(
 			contentLoaded: previous?.contentLoaded ?? false,
 			saveStatus: previous?.saveStatus ?? 'saved',
 			entryDate: row.entry_date,
+			tagIds: row.tag_ids,
 			createdAt: row.created_at,
 			updatedAt: row.updated_at
 		},
@@ -235,6 +253,9 @@ class JournalStore {
 	journals = $state.raw<Journal[]>([]);
 	notebooks = $state.raw<Notebook[]>([]);
 	entries = $state.raw<Entry[]>([]);
+	tags = $state.raw<Tag[]>([]);
+	/** Entries must carry every one of these tags. */
+	tagFilter = $state.raw<string[]>([]);
 	loading = $state(false);
 	loadingNotebooks = $state(false);
 	loadingEntries = $state(false);
@@ -252,6 +273,8 @@ class JournalStore {
 	#rebinds = new Set<string>();
 	#revs = new Map<string, number>();
 	#contentLoads = new Map<string, Promise<Entry | null>>();
+	#tagRevs = new Map<string, number>();
+	#tagSaves = new Map<string, number>();
 	#nextCursor: { id: string; date: string | null } | null = null;
 	#entriesLoad = 0;
 	#notebooksLoad = 0;
@@ -266,9 +289,23 @@ class JournalStore {
 	}
 
 	entriesFor(notebookId: string) {
+		const filter = this.tagFilter;
 		return this.entries
-			.filter((entry) => entry.notebookId === notebookId)
+			.filter(
+				(entry) =>
+					entry.notebookId === notebookId && filter.every((id) => entry.tagIds.includes(id))
+			)
 			.toSorted((a, b) => this.#compareEntries(a, b));
+	}
+
+	tagsFor(journalId: string) {
+		return this.tags
+			.filter((tag) => tag.journalId === journalId)
+			.toSorted((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: 'base' }));
+	}
+
+	tag(id: string) {
+		return this.tags.find((tag) => tag.id === id);
 	}
 
 	setEntrySorting(sort: api.EntrySort, order: api.EntryOrder) {
@@ -302,6 +339,7 @@ class JournalStore {
 						id,
 						notebook_id: entry.notebookId,
 						entry_date: entry.entryDate,
+						tag_ids: entry.tagIds,
 						created_at: entry.createdAt,
 						updated_at: entry.updatedAt,
 						title: this.#sealed(dek, entry.title, 'entry.title', id),
@@ -333,9 +371,13 @@ class JournalStore {
 		this.#rebinds.clear();
 		this.#revs.clear();
 		this.#contentLoads.clear();
+		this.#tagRevs.clear();
+		this.#tagSaves.clear();
 		this.#view += 1;
 		this.notebooks = [];
 		this.entries = [];
+		this.tags = [];
+		this.tagFilter = [];
 		this.error = null;
 		this.hasMore = false;
 		this.loadingNotebooks = false;
@@ -574,7 +616,11 @@ class JournalStore {
 
 	async loadEntries(
 		notebookId: string,
-		opts: { cursor?: { id: string; date: string | null } | null; append?: boolean } = {}
+		opts: {
+			cursor?: { id: string; date: string | null } | null;
+			append?: boolean;
+			tags?: string[];
+		} = {}
 	) {
 		const dek = session.dek;
 		if (!dek) return;
@@ -595,12 +641,15 @@ class JournalStore {
 				cursor: opts.cursor?.id,
 				cursorDate: opts.cursor?.date,
 				sort: this.entrySort,
-				order: this.entryOrder
+				order: this.entryOrder,
+				tags: opts.tags ?? this.tagFilter
 			});
 			if (session.dek !== dek || load !== this.#entriesLoad) return;
 			const previous = new Map(this.entries.map((entry) => [entry.id, entry]));
 			const incoming = page.entries.map((row) => mapEntrySummary(row, dek, previous.get(row.id)));
-			const incomingEntries = incoming.map((item) => item.entry);
+			const incomingEntries = incoming.map((item) =>
+				this.#keepPendingTags(item.entry, previous.get(item.entry.id))
+			);
 			if (append) {
 				const seen = new Set(
 					this.entries.filter((entry) => entry.notebookId === notebookId).map((entry) => entry.id)
@@ -666,6 +715,7 @@ class JournalStore {
 			const latest = this.entry(id);
 			if (latest && keepLocal()) return this.#markLoaded(id) ?? latest;
 			const mapped = mapFullEntry(row, dek, latest);
+			mapped.entry = this.#keepPendingTags(mapped.entry, latest);
 			this.entries = latest
 				? this.entries.map((entry) => (entry.id === id ? mapped.entry : entry))
 				: [...this.entries, mapped.entry];
@@ -685,6 +735,118 @@ class JournalStore {
 		}
 	}
 
+	#keepPendingTags(entry: Entry, previous?: Entry) {
+		if (!previous || !this.#tagSaves.has(entry.id)) return entry;
+		return { ...entry, tagIds: previous.tagIds };
+	}
+
+	async loadTags(journalId: string) {
+		const dek = session.dek;
+		if (!dek) return;
+		try {
+			const mapped = (await api.listTags(journalId)).map((row) => mapTag(row, dek));
+			if (session.dek !== dek) return;
+			this.tags = [
+				...this.tags.filter((tag) => tag.journalId !== journalId),
+				...mapped.map((item) => item.tag)
+			];
+			for (const item of mapped) {
+				if (item.legacy) void this.#rebindTag(item.tag);
+			}
+		} catch (error) {
+			this.error = error instanceof Error ? error.message : 'Could not load tags.';
+		}
+	}
+
+	/** Returns the journal's existing tag when one already has this label. */
+	async createTag(journalId: string, label: string) {
+		const text = label.trim();
+		const key = normalizeTagLabel(text);
+		if (!key) throw new Error('Enter a tag name.');
+		const existing = this.tagsFor(journalId).find((tag) => normalizeTagLabel(tag.label) === key);
+		if (existing) return existing;
+		const dek = session.requireDek();
+		const row = await api.createTag(journalId, {
+			label: bytesToBase64(encryptText(dek, text, 'tag.label')),
+			label_hash: bytesToBase64(tagLabelHash(dek, text))
+		});
+		if (session.dek !== dek) throw new Error('Journal is locked.');
+		const mapped = mapTag(row, dek);
+		this.tags = [...this.tags.filter((tag) => tag.id !== row.id), mapped.tag];
+		if (mapped.legacy) await this.#rebindTag(mapped.tag);
+		return this.tag(row.id) ?? mapped.tag;
+	}
+
+	async renameTag(id: string, label: string) {
+		const text = label.trim();
+		if (!normalizeTagLabel(text)) throw new Error('Enter a tag name.');
+		this.#bump(id);
+		const dek = session.requireDek();
+		let row: api.ApiTag;
+		try {
+			row = await api.updateTag(id, {
+				label: this.#sealed(dek, text, 'tag.label', id),
+				label_hash: bytesToBase64(tagLabelHash(dek, text))
+			});
+		} catch (error) {
+			if (error instanceof ApiError && error.status === 409) {
+				throw new Error('A tag with this name already exists.');
+			}
+			throw error;
+		}
+		if (session.dek !== dek) return;
+		const mapped = mapTag(row, dek);
+		this.tags = this.tags.map((tag) => (tag.id === id ? mapped.tag : tag));
+	}
+
+	async deleteTag(id: string) {
+		await api.deleteTag(id);
+		this.tags = this.tags.filter((tag) => tag.id !== id);
+		this.entries = this.entries.map((entry) =>
+			entry.tagIds.includes(id)
+				? { ...entry, tagIds: entry.tagIds.filter((tagId) => tagId !== id) }
+				: entry
+		);
+		if (this.tagFilter.includes(id)) {
+			this.tagFilter = this.tagFilter.filter((tagId) => tagId !== id);
+		}
+	}
+
+	setEntryTags(entryId: string, tagIds: string[]) {
+		const current = this.entry(entryId);
+		if (!current) return;
+		const previous = current.tagIds;
+		const next = [...new Set(tagIds)].toSorted();
+		const rev = (this.#tagRevs.get(entryId) ?? 0) + 1;
+		this.#tagRevs.set(entryId, rev);
+		this.#tagSaves.set(entryId, (this.#tagSaves.get(entryId) ?? 0) + 1);
+		this.entries = this.entries.map((entry) =>
+			entry.id === entryId ? { ...entry, tagIds: next } : entry
+		);
+		const view = this.#view;
+		void this.#queueWrite(`tags:${entryId}`, async () => {
+			try {
+				// A newer change sends the full set itself.
+				if (view !== this.#view || this.#tagRevs.get(entryId) !== rev) return;
+				await api.setEntryTags(entryId, next);
+			} catch (error) {
+				if (view !== this.#view) return;
+				if (this.#tagRevs.get(entryId) === rev) {
+					this.entries = this.entries.map((entry) =>
+						entry.id === entryId ? { ...entry, tagIds: previous } : entry
+					);
+				}
+				this.error = error instanceof Error ? error.message : 'Could not save tags.';
+			} finally {
+				if (view === this.#view) {
+					const left = (this.#tagSaves.get(entryId) ?? 1) - 1;
+					if (left <= 0) this.#tagSaves.delete(entryId);
+					else this.#tagSaves.set(entryId, left);
+				}
+			}
+		});
+	}
+
 	#markLoaded(id: string) {
 		const current = this.entry(id);
 		if (!current || current.contentLoaded) return current;
@@ -700,7 +862,8 @@ class JournalStore {
 		const row = await api.createEntry(notebookId, {
 			title: bytesToBase64(encryptText(dek, title, 'entry.title')),
 			content: bytesToBase64(encryptText(dek, template || '', 'entry.content')),
-			entry_date: isoDate()
+			entry_date: isoDate(),
+			tag_ids: this.tagFilter
 		});
 		if (session.dek !== dek) throw new Error('Journal is locked.');
 		const mapped = mapFullEntry(row, dek);
@@ -884,6 +1047,31 @@ class JournalStore {
 			if (!current || !dekNow) return;
 			await api.updateNotebook(notebook.id, {
 				name: this.#sealed(dekNow, current.name, 'notebook.name', notebook.id)
+			});
+		} catch {
+			this.#rebinds.delete(slot);
+		}
+	}
+
+	async #rebindTag(tag: Tag) {
+		const slot = `tag:${tag.id}`;
+		if (this.#rebinds.has(slot) || tag.label === 'Unable to decrypt' || !session.dek) return;
+		this.#rebinds.add(slot);
+		const rev = this.#revs.get(tag.id) ?? 0;
+		const view = this.#view;
+		const dek = session.dek;
+		try {
+			await api.updateTag(tag.id, {
+				label: this.#sealed(dek, tag.label, 'tag.label', tag.id),
+				label_hash: bytesToBase64(tagLabelHash(dek, tag.label))
+			});
+			if (view !== this.#view || !session.dek || (this.#revs.get(tag.id) ?? 0) === rev) return;
+			const current = this.tag(tag.id);
+			const dekNow = session.dek;
+			if (!current || !dekNow) return;
+			await api.updateTag(tag.id, {
+				label: this.#sealed(dekNow, current.label, 'tag.label', tag.id),
+				label_hash: bytesToBase64(tagLabelHash(dekNow, current.label))
 			});
 		} catch {
 			this.#rebinds.delete(slot);

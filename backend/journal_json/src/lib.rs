@@ -1,6 +1,7 @@
 mod entries;
 mod journals;
 mod notebooks;
+mod tags;
 
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
@@ -13,5 +14,6 @@ pub fn router() -> Router<AppState> {
         .merge(journals::router())
         .merge(notebooks::router())
         .merge(entries::router())
+        .merge(tags::router())
         .layer(DefaultBodyLimit::max(ENTRY_BODY_LIMIT))
 }

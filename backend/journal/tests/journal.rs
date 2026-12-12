@@ -21,6 +21,7 @@ fn params(sort: ListSort) -> ListParams {
         order: ListOrder::Desc,
         cursor: None,
         cursor_date: None,
+        tag_ids: Vec::new(),
         limit: 50,
     }
 }
@@ -48,9 +49,10 @@ async fn entries_sorted_by_entry_date(pool: PgPool) {
         date(2026, 3, 1),
         date(2026, 2, 1),
     ] {
-        let entry = journal::entries::create(&pool, user.id, notebook.id, b"t", b"c", Some(day))
-            .await
-            .expect("entry");
+        let entry =
+            journal::entries::create(&pool, user.id, notebook.id, b"t", b"c", Some(day), &[])
+                .await
+                .expect("entry");
         ids.push(entry.id);
     }
     let (tie_low, tie_high) = (ids[0].min(ids[2]), ids[0].max(ids[2]));
@@ -70,6 +72,7 @@ async fn entries_sorted_by_entry_date(pool: PgPool) {
                     order,
                     cursor,
                     cursor_date,
+                    tag_ids: Vec::new(),
                     limit: 1,
                 },
             )
@@ -186,7 +189,7 @@ async fn journal_crud(pool: PgPool) {
             .expect("notebook");
     assert_eq!(notebook.name, b"notebook-name");
 
-    let entry = journal::entries::create(&pool, user.id, notebook.id, b"title", b"body", None)
+    let entry = journal::entries::create(&pool, user.id, notebook.id, b"title", b"body", None, &[])
         .await
         .expect("entry");
     assert_eq!(entry.title, b"title");
@@ -228,4 +231,157 @@ async fn journal_crud(pool: PgPool) {
         .expect("get dated");
     assert_eq!(dated_entry.entry_date, dated);
     assert_eq!(dated_entry.title, b"new-title");
+}
+
+fn bad_request(err: AppError) -> String {
+    match err {
+        AppError::BadRequest(message) => message,
+        other => panic!("expected bad request, got {other:?}"),
+    }
+}
+
+#[sqlx::test(migrations = "../db/migrations")]
+async fn tags_match_by_hash_and_filter_entries(pool: PgPool) {
+    use journal::{entries, tags};
+
+    let user = user::login_with_google(&pool, &account())
+        .await
+        .expect("user");
+    let home_journal = journal::journals::create(&pool, user.id, "A", b"salt", b"dek", None, None)
+        .await
+        .expect("journal a");
+    let other_journal = journal::journals::create(&pool, user.id, "B", b"salt", b"dek", None, None)
+        .await
+        .expect("journal b");
+    let notebook = journal::notebooks::create(&pool, user.id, home_journal.id, b"nb", None)
+        .await
+        .expect("notebook");
+
+    let (work, created) = tags::create(&pool, user.id, home_journal.id, b"work-1", &[1; 32])
+        .await
+        .expect("work");
+    assert!(created);
+    let (again, created) = tags::create(&pool, user.id, home_journal.id, b"work-2", &[1; 32])
+        .await
+        .expect("work again");
+    assert!(!created);
+    assert_eq!(again.id, work.id);
+    assert_eq!(again.label, b"work-1");
+    let (home, _) = tags::create(&pool, user.id, home_journal.id, b"home", &[2; 32])
+        .await
+        .expect("home");
+    let (foreign, created) = tags::create(&pool, user.id, other_journal.id, b"work", &[1; 32])
+        .await
+        .expect("foreign");
+    assert!(created);
+    assert_ne!(foreign.id, work.id);
+
+    let short = tags::create(&pool, user.id, home_journal.id, b"x", &[3; 31])
+        .await
+        .expect_err("short hash");
+    assert_eq!(bad_request(short), "label_hash must be 32 bytes");
+
+    let clash = tags::update(&pool, user.id, home.id, b"home", &[1; 32])
+        .await
+        .expect_err("rename clash");
+    assert!(matches!(clash, AppError::Conflict), "got {clash:?}");
+    let renamed = tags::update(&pool, user.id, home.id, b"house", &[3; 32])
+        .await
+        .expect("rename");
+    assert_eq!(renamed.label, b"house");
+
+    let both = {
+        let mut ids = vec![work.id, home.id];
+        ids.sort();
+        ids
+    };
+    let tagged = entries::create(
+        &pool,
+        user.id,
+        notebook.id,
+        b"t",
+        b"c",
+        None,
+        &[home.id, work.id, work.id],
+    )
+    .await
+    .expect("tagged entry");
+    assert_eq!(tagged.tag_ids, both);
+
+    let work_only = entries::create(&pool, user.id, notebook.id, b"t", b"c", None, &[])
+        .await
+        .expect("work entry");
+    let stored = tags::set_entry_tags(&pool, user.id, work_only.id, &[work.id])
+        .await
+        .expect("set tags");
+    assert_eq!(stored, vec![work.id]);
+
+    let untagged = entries::create(&pool, user.id, notebook.id, b"t", b"c", None, &[])
+        .await
+        .expect("untagged entry");
+
+    let cross = entries::create(&pool, user.id, notebook.id, b"t", b"c", None, &[foreign.id])
+        .await
+        .expect_err("foreign tag on create");
+    assert_eq!(bad_request(cross), "unknown tag");
+    let cross = tags::set_entry_tags(&pool, user.id, untagged.id, &[work.id, foreign.id])
+        .await
+        .expect_err("foreign tag on set");
+    assert_eq!(bad_request(cross), "unknown tag");
+    let untouched = entries::get(&pool, user.id, untagged.id)
+        .await
+        .expect("untagged");
+    assert!(untouched.tag_ids.is_empty());
+
+    let filtered = async |tag_ids: Vec<Uuid>, limit: i64| {
+        let mut seen = Vec::new();
+        let mut cursor = None;
+        loop {
+            let page = entries::list(
+                &pool,
+                user.id,
+                notebook.id,
+                ListParams {
+                    cursor,
+                    tag_ids: tag_ids.clone(),
+                    limit,
+                    ..params(ListSort::Created)
+                },
+            )
+            .await
+            .expect("list");
+            seen.extend(page.entries.iter().map(|entry| entry.id));
+            if page.next_cursor.is_none() {
+                break;
+            }
+            cursor = page.next_cursor;
+        }
+        seen
+    };
+
+    assert_eq!(
+        filtered(Vec::new(), 50).await,
+        vec![untagged.id, work_only.id, tagged.id]
+    );
+    assert_eq!(
+        filtered(vec![work.id], 1).await,
+        vec![work_only.id, tagged.id]
+    );
+    assert_eq!(filtered(vec![work.id, home.id], 1).await, vec![tagged.id]);
+    assert!(filtered(vec![foreign.id], 50).await.is_empty());
+
+    tags::delete(&pool, user.id, home.id)
+        .await
+        .expect("delete tag");
+    let after = entries::get(&pool, user.id, tagged.id)
+        .await
+        .expect("tagged");
+    assert_eq!(after.tag_ids, vec![work.id]);
+    let remaining = tags::list(&pool, user.id, home_journal.id)
+        .await
+        .expect("tags");
+    assert_eq!(
+        remaining.iter().map(|tag| tag.id).collect::<Vec<_>>(),
+        vec![work.id]
+    );
 }

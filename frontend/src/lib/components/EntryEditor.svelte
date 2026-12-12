@@ -1,9 +1,11 @@
 <script lang="ts">
 	import { parseDate, type DateValue } from '@internationalized/date';
 	import { Calendar, Popover } from 'bits-ui';
+	import TagPicker from '$lib/components/TagPicker.svelte';
 	import { formatEntryDate, journal, parseIsoDate, type Entry } from '$lib/journal.svelte';
 
-	let { entry, onDelete }: { entry: Entry; onDelete: () => void } = $props();
+	let { entry, journalId, onDelete }: { entry: Entry; journalId: string; onDelete: () => void } =
+		$props();
 
 	let calendarOpen = $state(false);
 
@@ -19,6 +21,16 @@
 
 	const dateLabel = $derived(formatEntryDate(parseIsoDate(entry.entryDate)));
 	const selectedDate = $derived(parseDate(entry.entryDate));
+	const entryTags = $derived(
+		journal.tagsFor(journalId).filter((tag) => entry.tagIds.includes(tag.id))
+	);
+
+	function removeTag(tagId: string) {
+		journal.setEntryTags(
+			entry.id,
+			entry.tagIds.filter((id) => id !== tagId)
+		);
+	}
 
 	const stats = $derived.by(() => {
 		const content = entry.content;
@@ -75,7 +87,7 @@
 								<Calendar.Header class="flex items-center justify-between gap-1">
 									<Calendar.PrevButton
 										type="button"
-										class="btn btn-ghost btn-square btn-sm"
+										class="btn btn-square btn-ghost btn-sm"
 										aria-label="Previous month"
 									>
 										<span class="icon-[lucide--chevron-left] size-4"></span>
@@ -83,13 +95,13 @@
 									<div class="flex min-w-0 items-center justify-center gap-1">
 										<Calendar.MonthSelect
 											monthFormat="short"
-											class="select select-ghost select-xs w-fit min-w-0"
+											class="select w-fit min-w-0 select-ghost select-xs"
 										/>
-										<Calendar.YearSelect class="select select-ghost select-xs w-fit min-w-0" />
+										<Calendar.YearSelect class="select w-fit min-w-0 select-ghost select-xs" />
 									</div>
 									<Calendar.NextButton
 										type="button"
-										class="btn btn-ghost btn-square btn-sm"
+										class="btn btn-square btn-ghost btn-sm"
 										aria-label="Next month"
 									>
 										<span class="icon-[lucide--chevron-right] size-4"></span>
@@ -136,6 +148,22 @@
 			<span class="icon-[lucide--trash-2] size-4"></span>
 			<span class="hidden sm:inline">Delete</span>
 		</button>
+	</div>
+	<div class="flex flex-wrap items-center gap-1.5 px-4 pb-1 md:px-10">
+		{#each entryTags as tag (tag.id)}
+			<span class="badge gap-1 badge-ghost badge-sm">
+				<span class="max-w-40 truncate">{tag.label}</span>
+				<button
+					type="button"
+					class="cursor-pointer opacity-60 hover:opacity-100"
+					aria-label="Remove tag {tag.label}"
+					onclick={() => removeTag(tag.id)}
+				>
+					<span class="icon-[lucide--x] size-3"></span>
+				</button>
+			</span>
+		{/each}
+		<TagPicker {entry} {journalId} />
 	</div>
 	<input
 		id="entry-title"

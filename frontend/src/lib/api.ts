@@ -23,6 +23,9 @@ export const journalNotebooks = (journalId: string) => `/api/journals/${journalI
 export const notebook = (id: string) => `/api/notebooks/${id}`;
 export const notebookEntries = (notebookId: string) => `/api/notebooks/${notebookId}/entries`;
 export const entry = (id: string) => `/api/entries/${id}`;
+export const entryTags = (id: string) => `/api/entries/${id}/tags`;
+export const journalTags = (journalId: string) => `/api/journals/${journalId}/tags`;
+export const tag = (id: string) => `/api/tags/${id}`;
 
 export type ApiAppConfig = {
 	disable_user_signup: boolean;
@@ -71,6 +74,16 @@ export type ApiEntrySummary = {
 	notebook_id: string;
 	title: string;
 	entry_date: string;
+	tag_ids: string[];
+	created_at: string;
+	updated_at: string | null;
+};
+
+export type ApiTag = {
+	id: string;
+	journal_id: string;
+	label: string;
+	label_hash: string;
 	created_at: string;
 	updated_at: string | null;
 };
@@ -157,6 +170,7 @@ export const listEntries = (
 		cursorDate?: string | null;
 		sort?: EntrySort;
 		order?: EntryOrder;
+		tags?: string[];
 		limit?: number;
 	} = {}
 ) => {
@@ -164,6 +178,7 @@ export const listEntries = (
 	if (params.cursor) search.set('cursor', params.cursor);
 	if (params.cursorDate) search.set('cursor_date', params.cursorDate);
 	if (params.sort) search.set('sort', params.sort);
+	if (params.tags?.length) search.set('tags', params.tags.join(','));
 	if (params.order) search.set('order', params.order);
 	if (params.limit) search.set('limit', String(params.limit));
 	const query = search.toString();
@@ -174,7 +189,7 @@ export const listEntries = (
 export const getEntry = (id: string) => apiFetch<ApiEntry>(entry(id));
 export const createEntry = (
 	notebookId: string,
-	body: { title: string; content: string; entry_date?: string }
+	body: { title: string; content: string; entry_date?: string; tag_ids?: string[] }
 ) =>
 	apiFetch<ApiEntry>(notebookEntries(notebookId), {
 		method: 'POST',
@@ -195,3 +210,22 @@ export const updateEntry = (
 	});
 };
 export const deleteEntry = (id: string) => apiFetch<void>(entry(id), { method: 'DELETE' });
+export const setEntryTags = (id: string, tagIds: string[]) =>
+	apiFetch<void>(entryTags(id), {
+		method: 'PUT',
+		body: JSON.stringify({ tag_ids: tagIds })
+	});
+
+export const listTags = (journalId: string) => apiFetch<ApiTag[]>(journalTags(journalId));
+/** Returns the existing tag when the journal already has one with `label_hash`. */
+export const createTag = (journalId: string, body: { label: string; label_hash: string }) =>
+	apiFetch<ApiTag>(journalTags(journalId), {
+		method: 'POST',
+		body: JSON.stringify(body)
+	});
+export const updateTag = (id: string, body: { label: string; label_hash: string }) =>
+	apiFetch<ApiTag>(tag(id), {
+		method: 'PATCH',
+		body: JSON.stringify(body)
+	});
+export const deleteTag = (id: string) => apiFetch<void>(tag(id), { method: 'DELETE' });

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            INSERT INTO entries (id, notebook_id, title, content, entry_date)\n            SELECT $1, $2, $3, $4, COALESCE($5, CURRENT_DATE)\n            FROM notebooks s\n            JOIN journals w ON w.id = s.journal_id\n            WHERE s.id = $2 AND w.user_id = $6\n            RETURNING id, notebook_id, title, content, total_size, entry_date, created_at, updated_at\n        ",
+  "query": "\n                SELECT e.id, e.notebook_id, e.title, e.total_size, e.entry_date,\n                    ARRAY(\n                        SELECT et.tag_id FROM entry_tags et WHERE et.entry_id = e.id ORDER BY et.tag_id\n                    ) AS \"tag_ids!\",\n                    e.created_at, e.updated_at\n                FROM entries e\n                WHERE e.notebook_id = $1\n                    AND $2::uuid[] <@ ARRAY(SELECT et.tag_id FROM entry_tags et WHERE et.entry_id = e.id)\n                    AND e.id < $3\n                ORDER BY e.id DESC\n                LIMIT $4\n            ",
   "describe": {
     "columns": [
       {
@@ -38,17 +38,6 @@
       },
       {
         "ordinal": 3,
-        "name": "content",
-        "type_info": "Bytea",
-        "origin": {
-          "Table": {
-            "table": "entries",
-            "name": "content"
-          }
-        }
-      },
-      {
-        "ordinal": 4,
         "name": "total_size",
         "type_info": "Int8",
         "origin": {
@@ -59,7 +48,7 @@
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 4,
         "name": "entry_date",
         "type_info": "Date",
         "origin": {
@@ -68,6 +57,12 @@
             "name": "entry_date"
           }
         }
+      },
+      {
+        "ordinal": 5,
+        "name": "tag_ids!",
+        "type_info": "UuidArray",
+        "origin": "Expression"
       },
       {
         "ordinal": 6,
@@ -95,11 +90,9 @@
     "parameters": {
       "Left": [
         "Uuid",
+        "UuidArray",
         "Uuid",
-        "Bytea",
-        "Bytea",
-        "Date",
-        "Uuid"
+        "Int8"
       ]
     },
     "nullable": [
@@ -108,10 +101,10 @@
       false,
       false,
       false,
-      false,
+      null,
       false,
       true
     ]
   },
-  "hash": "82e3c16ba19cf1f5c715f98262602591dcc87ae552ef4a62a3b010369647adc1"
+  "hash": "d6c445ad71a6fc78274178f28b3ecb7c54d2942fa6964604154757d1a142db23"
 }

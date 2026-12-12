@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            INSERT INTO entry_tags (entry_id, tag_id)\n            SELECT e.id, t.id\n            FROM entries e\n            JOIN notebooks s ON s.id = e.notebook_id\n            JOIN tags t ON t.journal_id = s.journal_id\n            WHERE e.id = $1 AND t.id = ANY($2)\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c76c89e259f640ee92d8da149a933f1e6637a7ced68e77720016fcbf4d69abd0"
+}
