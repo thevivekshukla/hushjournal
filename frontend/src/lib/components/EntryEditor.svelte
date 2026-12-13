@@ -144,10 +144,26 @@
 			</Popover.Root>
 			<p class="text-xs tracking-wide text-base-content/50 uppercase">{status}</p>
 		</div>
-		<button type="button" class="btn btn-ghost text-error btn-sm" onclick={onDelete}>
-			<span class="icon-[lucide--trash-2] size-4"></span>
-			<span class="hidden sm:inline">Delete</span>
-		</button>
+		<div class="flex shrink-0 items-center gap-1">
+			<button
+				type="button"
+				class="btn btn-circle btn-ghost btn-sm"
+				aria-pressed={entry.bookmarked}
+				aria-label={entry.bookmarked ? 'Remove bookmark' : 'Bookmark'}
+				title={entry.bookmarked ? 'Remove bookmark' : 'Bookmark'}
+				onclick={() => journal.setEntryBookmarked(entry.id, !entry.bookmarked)}
+			>
+				{#if entry.bookmarked}
+					<span class="icon-[lucide--bookmark-check] size-4"></span>
+				{:else}
+					<span class="icon-[lucide--bookmark] size-4"></span>
+				{/if}
+			</button>
+			<button type="button" class="btn btn-ghost text-error btn-sm" onclick={onDelete}>
+				<span class="icon-[lucide--trash-2] size-4"></span>
+				<span class="hidden sm:inline">Delete</span>
+			</button>
+		</div>
 	</div>
 	<div class="flex flex-wrap items-center gap-1.5 px-4 pb-1 md:px-10">
 		{#each entryTags as tag (tag.id)}

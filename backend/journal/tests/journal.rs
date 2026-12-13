@@ -22,6 +22,7 @@ fn params(sort: ListSort) -> ListParams {
         cursor: None,
         cursor_date: None,
         tag_ids: Vec::new(),
+        bookmarked: false,
         limit: 50,
     }
 }
@@ -50,7 +51,7 @@ async fn entries_sorted_by_entry_date(pool: PgPool) {
         date(2026, 2, 1),
     ] {
         let entry =
-            journal::entries::create(&pool, user.id, notebook.id, b"t", b"c", Some(day), &[])
+            journal::entries::create(&pool, user.id, notebook.id, b"t", b"c", Some(day), None, &[])
                 .await
                 .expect("entry");
         ids.push(entry.id);
@@ -73,6 +74,7 @@ async fn entries_sorted_by_entry_date(pool: PgPool) {
                     cursor,
                     cursor_date,
                     tag_ids: Vec::new(),
+                    bookmarked: false,
                     limit: 1,
                 },
             )
@@ -189,7 +191,7 @@ async fn journal_crud(pool: PgPool) {
             .expect("notebook");
     assert_eq!(notebook.name, b"notebook-name");
 
-    let entry = journal::entries::create(&pool, user.id, notebook.id, b"title", b"body", None, &[])
+    let entry = journal::entries::create(&pool, user.id, notebook.id, b"title", b"body", None, None, &[])
         .await
         .expect("entry");
     assert_eq!(entry.title, b"title");
@@ -209,7 +211,7 @@ async fn journal_crud(pool: PgPool) {
         .expect("get");
     assert_eq!(fetched.content, b"body");
 
-    journal::entries::update(&pool, user.id, entry.id, Some(b"new-title"), None, None)
+    journal::entries::update(&pool, user.id, entry.id, Some(b"new-title"), None, None, None)
         .await
         .expect("update");
     let updated = journal::entries::get(&pool, user.id, entry.id)
@@ -223,7 +225,7 @@ async fn journal_crud(pool: PgPool) {
     assert!(updated.updated_at.is_some());
 
     let dated = chrono::NaiveDate::from_ymd_opt(2020, 1, 15).expect("date");
-    journal::entries::update(&pool, user.id, entry.id, None, None, Some(dated))
+    journal::entries::update(&pool, user.id, entry.id, None, None, Some(dated), None)
         .await
         .expect("update date");
     let dated_entry = journal::entries::get(&pool, user.id, entry.id)
@@ -302,13 +304,14 @@ async fn tags_match_by_hash_and_filter_entries(pool: PgPool) {
         b"t",
         b"c",
         None,
+        None,
         &[home.id, work.id, work.id],
     )
     .await
     .expect("tagged entry");
     assert_eq!(tagged.tag_ids, both);
 
-    let work_only = entries::create(&pool, user.id, notebook.id, b"t", b"c", None, &[])
+    let work_only = entries::create(&pool, user.id, notebook.id, b"t", b"c", None, None, &[])
         .await
         .expect("work entry");
     let stored = tags::set_entry_tags(&pool, user.id, work_only.id, &[work.id])
@@ -316,11 +319,11 @@ async fn tags_match_by_hash_and_filter_entries(pool: PgPool) {
         .expect("set tags");
     assert_eq!(stored, vec![work.id]);
 
-    let untagged = entries::create(&pool, user.id, notebook.id, b"t", b"c", None, &[])
+    let untagged = entries::create(&pool, user.id, notebook.id, b"t", b"c", None, None, &[])
         .await
         .expect("untagged entry");
 
-    let cross = entries::create(&pool, user.id, notebook.id, b"t", b"c", None, &[foreign.id])
+    let cross = entries::create(&pool, user.id, notebook.id, b"t", b"c", None, None, &[foreign.id])
         .await
         .expect_err("foreign tag on create");
     assert_eq!(bad_request(cross), "unknown tag");
@@ -384,4 +387,108 @@ async fn tags_match_by_hash_and_filter_entries(pool: PgPool) {
         remaining.iter().map(|tag| tag.id).collect::<Vec<_>>(),
         vec![work.id]
     );
+}
+
+#[sqlx::test(migrations = "../db/migrations")]
+async fn bookmarks_filter_notebook_and_journal(pool: PgPool) {
+    use journal::entries::{self, BookmarkListParams};
+
+    let user = user::login_with_google(&pool, &account())
+        .await
+        .expect("user");
+    let home_journal = journal::journals::create(&pool, user.id, "A", b"salt", b"dek", None, None)
+        .await
+        .expect("journal a");
+    let other_journal = journal::journals::create(&pool, user.id, "B", b"salt", b"dek", None, None)
+        .await
+        .expect("journal b");
+    let first = journal::notebooks::create(&pool, user.id, home_journal.id, b"one", None)
+        .await
+        .expect("first notebook");
+    let second = journal::notebooks::create(&pool, user.id, home_journal.id, b"two", None)
+        .await
+        .expect("second notebook");
+    let elsewhere = journal::notebooks::create(&pool, user.id, other_journal.id, b"x", None)
+        .await
+        .expect("other notebook");
+
+    let plain = entries::create(&pool, user.id, first.id, b"t", b"c", None, None, &[])
+        .await
+        .expect("plain");
+    assert!(!plain.bookmarked);
+    let marked = entries::create(&pool, user.id, first.id, b"t", b"c", None, Some(true), &[])
+        .await
+        .expect("marked");
+    assert!(marked.bookmarked);
+    let later = entries::create(&pool, user.id, second.id, b"t", b"c", None, None, &[])
+        .await
+        .expect("later");
+    entries::update(&pool, user.id, later.id, None, None, None, Some(true))
+        .await
+        .expect("bookmark");
+    assert!(
+        entries::get(&pool, user.id, later.id)
+            .await
+            .expect("get later")
+            .bookmarked
+    );
+    entries::create(&pool, user.id, elsewhere.id, b"t", b"c", None, Some(true), &[])
+        .await
+        .expect("foreign bookmark");
+
+    let notebook_marks = entries::list(
+        &pool,
+        user.id,
+        first.id,
+        ListParams {
+            bookmarked: true,
+            ..params(ListSort::Created)
+        },
+    )
+    .await
+    .expect("notebook bookmarks");
+    assert_eq!(
+        notebook_marks
+            .entries
+            .iter()
+            .map(|entry| entry.id)
+            .collect::<Vec<_>>(),
+        vec![marked.id]
+    );
+
+    let walk = async |sort: ListSort| {
+        let mut seen = Vec::new();
+        let mut cursor = None;
+        let mut cursor_date = None;
+        loop {
+            let page = entries::list_journal_bookmarks(
+                &pool,
+                user.id,
+                home_journal.id,
+                BookmarkListParams {
+                    sort,
+                    order: ListOrder::Desc,
+                    cursor,
+                    cursor_date,
+                    limit: 1,
+                },
+            )
+            .await
+            .expect("journal bookmarks");
+            seen.extend(page.entries.iter().map(|entry| entry.id));
+            if page.next_cursor.is_none() {
+                break;
+            }
+            cursor = page.next_cursor;
+            cursor_date = page.next_cursor_date;
+        }
+        seen
+    };
+    assert_eq!(walk(ListSort::Created).await, vec![later.id, marked.id]);
+    assert_eq!(walk(ListSort::EntryDate).await, vec![later.id, marked.id]);
+
+    entries::update(&pool, user.id, marked.id, None, None, None, Some(false))
+        .await
+        .expect("unbookmark");
+    assert_eq!(walk(ListSort::Created).await, vec![later.id]);
 }

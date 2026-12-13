@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT e.id, e.notebook_id, e.title, e.content, e.total_size, e.entry_date,\n                ARRAY(\n                    SELECT et.tag_id FROM entry_tags et WHERE et.entry_id = e.id ORDER BY et.tag_id\n                ) AS \"tag_ids!\",\n                e.created_at, e.updated_at\n            FROM entries e\n            JOIN notebooks s ON s.id = e.notebook_id\n            JOIN journals w ON w.id = s.journal_id\n            WHERE e.id = $1 AND w.user_id = $2\n        ",
+  "query": "\n                SELECT e.id, e.notebook_id, e.title, e.total_size, e.entry_date, e.bookmarked,\n                    ARRAY(\n                        SELECT et.tag_id FROM entry_tags et WHERE et.entry_id = e.id ORDER BY et.tag_id\n                    ) AS \"tag_ids!\",\n                    e.created_at, e.updated_at\n                FROM entries e\n                JOIN notebooks s ON s.id = e.notebook_id\n                WHERE s.journal_id = $1 AND e.bookmarked AND (e.entry_date, e.id) < ($2, $3)\n                ORDER BY e.entry_date DESC, e.id DESC\n                LIMIT $4\n            ",
   "describe": {
     "columns": [
       {
@@ -38,17 +38,6 @@
       },
       {
         "ordinal": 3,
-        "name": "content",
-        "type_info": "Bytea",
-        "origin": {
-          "Table": {
-            "table": "entries",
-            "name": "content"
-          }
-        }
-      },
-      {
-        "ordinal": 4,
         "name": "total_size",
         "type_info": "Int8",
         "origin": {
@@ -59,13 +48,24 @@
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 4,
         "name": "entry_date",
         "type_info": "Date",
         "origin": {
           "Table": {
             "table": "entries",
             "name": "entry_date"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "bookmarked",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "entries",
+            "name": "bookmarked"
           }
         }
       },
@@ -101,7 +101,9 @@
     "parameters": {
       "Left": [
         "Uuid",
-        "Uuid"
+        "Date",
+        "Uuid",
+        "Int8"
       ]
     },
     "nullable": [
@@ -116,5 +118,5 @@
       true
     ]
   },
-  "hash": "0263b7b812ec44e3de7f921a3b283feba88c54c381f3f3eb4cc7cdd64ac768fe"
+  "hash": "8f85da76f4d64a8a0440a7e3d2c6883e3cfebed34a738cc3d337bb0d97f5ab83"
 }

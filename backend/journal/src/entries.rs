@@ -34,6 +34,17 @@ pub struct ListParams {
     pub cursor_date: Option<NaiveDate>,
     /// Entries must have every one of these tags. Empty means no filter.
     pub tag_ids: Vec<Uuid>,
+    /// Only bookmarked entries when true.
+    pub bookmarked: bool,
+    pub limit: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct BookmarkListParams {
+    pub sort: ListSort,
+    pub order: ListOrder,
+    pub cursor: Option<Uuid>,
+    pub cursor_date: Option<NaiveDate>,
     pub limit: i64,
 }
 
@@ -54,6 +65,7 @@ pub struct Entry {
     pub content: Vec<u8>,
     pub total_size: i64,
     pub entry_date: NaiveDate,
+    pub bookmarked: bool,
     pub tag_ids: Vec<Uuid>,
     pub created_at: DateTime<Utc>,
     pub updated_at: Option<DateTime<Utc>>,
@@ -67,6 +79,7 @@ pub struct EntrySummary {
     pub title: Vec<u8>,
     pub total_size: i64,
     pub entry_date: NaiveDate,
+    pub bookmarked: bool,
     pub tag_ids: Vec<Uuid>,
     pub created_at: DateTime<Utc>,
     pub updated_at: Option<DateTime<Utc>>,
@@ -93,6 +106,30 @@ pub fn list_limit(limit: Option<i64>) -> Result<i64, AppError> {
     }
 }
 
+fn missing_cursor_date() -> AppError {
+    AppError::BadRequest("cursor_date is required with sort=entry_date".into())
+}
+
+/// `entries` holds up to `limit + 1` rows; the extra row only signals another page.
+fn into_page(mut entries: Vec<EntrySummary>, limit: i64, sort: ListSort) -> EntryPage {
+    let last = if (entries.len() as i64) > limit {
+        entries.truncate(limit as usize);
+        entries.last()
+    } else {
+        None
+    };
+    let next_cursor = last.map(|entry| entry.id);
+    let next_cursor_date = match sort {
+        ListSort::Created => None,
+        ListSort::EntryDate => last.map(|entry| entry.entry_date),
+    };
+    EntryPage {
+        entries,
+        next_cursor,
+        next_cursor_date,
+    }
+}
+
 pub async fn list(
     pool: &PgPool,
     user_id: Uuid,
@@ -106,6 +143,7 @@ pub async fn list(
         cursor,
         cursor_date,
         mut tag_ids,
+        bookmarked,
         limit,
     } = params;
     tag_ids.sort();
@@ -114,11 +152,11 @@ pub async fn list(
         return Err(AppError::BadRequest("too many tags in filter".into()));
     }
     let fetch = limit + 1;
-    let mut entries = match (sort, order, cursor, cursor_date) {
+    let entries = match (sort, order, cursor, cursor_date) {
         (ListSort::Created, ListOrder::Desc, None, _) => sqlx::query_as!(
             EntrySummary,
             r#"
-                SELECT e.id, e.notebook_id, e.title, e.total_size, e.entry_date,
+                SELECT e.id, e.notebook_id, e.title, e.total_size, e.entry_date, e.bookmarked,
                     ARRAY(
                         SELECT et.tag_id FROM entry_tags et WHERE et.entry_id = e.id ORDER BY et.tag_id
                     ) AS "tag_ids!",
@@ -126,11 +164,13 @@ pub async fn list(
                 FROM entries e
                 WHERE e.notebook_id = $1
                     AND $2::uuid[] <@ ARRAY(SELECT et.tag_id FROM entry_tags et WHERE et.entry_id = e.id)
+                    AND (NOT $3::bool OR e.bookmarked)
                 ORDER BY e.id DESC
-                LIMIT $3
+                LIMIT $4
             "#,
             notebook_id,
             &tag_ids,
+            bookmarked,
             fetch,
         )
         .fetch_all(pool)
@@ -139,7 +179,7 @@ pub async fn list(
         (ListSort::Created, ListOrder::Desc, Some(cursor), _) => sqlx::query_as!(
             EntrySummary,
             r#"
-                SELECT e.id, e.notebook_id, e.title, e.total_size, e.entry_date,
+                SELECT e.id, e.notebook_id, e.title, e.total_size, e.entry_date, e.bookmarked,
                     ARRAY(
                         SELECT et.tag_id FROM entry_tags et WHERE et.entry_id = e.id ORDER BY et.tag_id
                     ) AS "tag_ids!",
@@ -147,12 +187,14 @@ pub async fn list(
                 FROM entries e
                 WHERE e.notebook_id = $1
                     AND $2::uuid[] <@ ARRAY(SELECT et.tag_id FROM entry_tags et WHERE et.entry_id = e.id)
-                    AND e.id < $3
+                    AND (NOT $3::bool OR e.bookmarked)
+                    AND e.id < $4
                 ORDER BY e.id DESC
-                LIMIT $4
+                LIMIT $5
             "#,
             notebook_id,
             &tag_ids,
+            bookmarked,
             cursor,
             fetch,
         )
@@ -162,7 +204,7 @@ pub async fn list(
         (ListSort::Created, ListOrder::Asc, None, _) => sqlx::query_as!(
             EntrySummary,
             r#"
-                SELECT e.id, e.notebook_id, e.title, e.total_size, e.entry_date,
+                SELECT e.id, e.notebook_id, e.title, e.total_size, e.entry_date, e.bookmarked,
                     ARRAY(
                         SELECT et.tag_id FROM entry_tags et WHERE et.entry_id = e.id ORDER BY et.tag_id
                     ) AS "tag_ids!",
@@ -170,11 +212,13 @@ pub async fn list(
                 FROM entries e
                 WHERE e.notebook_id = $1
                     AND $2::uuid[] <@ ARRAY(SELECT et.tag_id FROM entry_tags et WHERE et.entry_id = e.id)
+                    AND (NOT $3::bool OR e.bookmarked)
                 ORDER BY e.id ASC
-                LIMIT $3
+                LIMIT $4
             "#,
             notebook_id,
             &tag_ids,
+            bookmarked,
             fetch,
         )
         .fetch_all(pool)
@@ -183,7 +227,7 @@ pub async fn list(
         (ListSort::Created, ListOrder::Asc, Some(cursor), _) => sqlx::query_as!(
             EntrySummary,
             r#"
-                SELECT e.id, e.notebook_id, e.title, e.total_size, e.entry_date,
+                SELECT e.id, e.notebook_id, e.title, e.total_size, e.entry_date, e.bookmarked,
                     ARRAY(
                         SELECT et.tag_id FROM entry_tags et WHERE et.entry_id = e.id ORDER BY et.tag_id
                     ) AS "tag_ids!",
@@ -191,27 +235,25 @@ pub async fn list(
                 FROM entries e
                 WHERE e.notebook_id = $1
                     AND $2::uuid[] <@ ARRAY(SELECT et.tag_id FROM entry_tags et WHERE et.entry_id = e.id)
-                    AND e.id > $3
+                    AND (NOT $3::bool OR e.bookmarked)
+                    AND e.id > $4
                 ORDER BY e.id ASC
-                LIMIT $4
+                LIMIT $5
             "#,
             notebook_id,
             &tag_ids,
+            bookmarked,
             cursor,
             fetch,
         )
         .fetch_all(pool)
         .await
         .map_err(map_db)?,
-        (ListSort::EntryDate, _, Some(_), None) => {
-            return Err(AppError::BadRequest(
-                "cursor_date is required with sort=entry_date".into(),
-            ));
-        }
+        (ListSort::EntryDate, _, Some(_), None) => return Err(missing_cursor_date()),
         (ListSort::EntryDate, ListOrder::Desc, None, _) => sqlx::query_as!(
             EntrySummary,
             r#"
-                SELECT e.id, e.notebook_id, e.title, e.total_size, e.entry_date,
+                SELECT e.id, e.notebook_id, e.title, e.total_size, e.entry_date, e.bookmarked,
                     ARRAY(
                         SELECT et.tag_id FROM entry_tags et WHERE et.entry_id = e.id ORDER BY et.tag_id
                     ) AS "tag_ids!",
@@ -219,11 +261,13 @@ pub async fn list(
                 FROM entries e
                 WHERE e.notebook_id = $1
                     AND $2::uuid[] <@ ARRAY(SELECT et.tag_id FROM entry_tags et WHERE et.entry_id = e.id)
+                    AND (NOT $3::bool OR e.bookmarked)
                 ORDER BY e.entry_date DESC, e.id DESC
-                LIMIT $3
+                LIMIT $4
             "#,
             notebook_id,
             &tag_ids,
+            bookmarked,
             fetch,
         )
         .fetch_all(pool)
@@ -232,7 +276,7 @@ pub async fn list(
         (ListSort::EntryDate, ListOrder::Desc, Some(cursor), Some(cursor_date)) => sqlx::query_as!(
             EntrySummary,
             r#"
-                SELECT e.id, e.notebook_id, e.title, e.total_size, e.entry_date,
+                SELECT e.id, e.notebook_id, e.title, e.total_size, e.entry_date, e.bookmarked,
                     ARRAY(
                         SELECT et.tag_id FROM entry_tags et WHERE et.entry_id = e.id ORDER BY et.tag_id
                     ) AS "tag_ids!",
@@ -240,12 +284,14 @@ pub async fn list(
                 FROM entries e
                 WHERE e.notebook_id = $1
                     AND $2::uuid[] <@ ARRAY(SELECT et.tag_id FROM entry_tags et WHERE et.entry_id = e.id)
-                    AND (e.entry_date, e.id) < ($3, $4)
+                    AND (NOT $3::bool OR e.bookmarked)
+                    AND (e.entry_date, e.id) < ($4, $5)
                 ORDER BY e.entry_date DESC, e.id DESC
-                LIMIT $5
+                LIMIT $6
             "#,
             notebook_id,
             &tag_ids,
+            bookmarked,
             cursor_date,
             cursor,
             fetch,
@@ -256,7 +302,7 @@ pub async fn list(
         (ListSort::EntryDate, ListOrder::Asc, None, _) => sqlx::query_as!(
             EntrySummary,
             r#"
-                SELECT e.id, e.notebook_id, e.title, e.total_size, e.entry_date,
+                SELECT e.id, e.notebook_id, e.title, e.total_size, e.entry_date, e.bookmarked,
                     ARRAY(
                         SELECT et.tag_id FROM entry_tags et WHERE et.entry_id = e.id ORDER BY et.tag_id
                     ) AS "tag_ids!",
@@ -264,11 +310,13 @@ pub async fn list(
                 FROM entries e
                 WHERE e.notebook_id = $1
                     AND $2::uuid[] <@ ARRAY(SELECT et.tag_id FROM entry_tags et WHERE et.entry_id = e.id)
+                    AND (NOT $3::bool OR e.bookmarked)
                 ORDER BY e.entry_date ASC, e.id ASC
-                LIMIT $3
+                LIMIT $4
             "#,
             notebook_id,
             &tag_ids,
+            bookmarked,
             fetch,
         )
         .fetch_all(pool)
@@ -277,7 +325,7 @@ pub async fn list(
         (ListSort::EntryDate, ListOrder::Asc, Some(cursor), Some(cursor_date)) => sqlx::query_as!(
             EntrySummary,
             r#"
-                SELECT e.id, e.notebook_id, e.title, e.total_size, e.entry_date,
+                SELECT e.id, e.notebook_id, e.title, e.total_size, e.entry_date, e.bookmarked,
                     ARRAY(
                         SELECT et.tag_id FROM entry_tags et WHERE et.entry_id = e.id ORDER BY et.tag_id
                     ) AS "tag_ids!",
@@ -285,12 +333,14 @@ pub async fn list(
                 FROM entries e
                 WHERE e.notebook_id = $1
                     AND $2::uuid[] <@ ARRAY(SELECT et.tag_id FROM entry_tags et WHERE et.entry_id = e.id)
-                    AND (e.entry_date, e.id) > ($3, $4)
+                    AND (NOT $3::bool OR e.bookmarked)
+                    AND (e.entry_date, e.id) > ($4, $5)
                 ORDER BY e.entry_date ASC, e.id ASC
-                LIMIT $5
+                LIMIT $6
             "#,
             notebook_id,
             &tag_ids,
+            bookmarked,
             cursor_date,
             cursor,
             fetch,
@@ -299,29 +349,202 @@ pub async fn list(
         .await
         .map_err(map_db)?,
     };
-    let last = if (entries.len() as i64) > limit {
-        entries.truncate(limit as usize);
-        entries.last()
-    } else {
-        None
+    Ok(into_page(entries, limit, sort))
+}
+
+/// Bookmarked entries across every notebook in the journal.
+pub async fn list_journal_bookmarks(
+    pool: &PgPool,
+    user_id: Uuid,
+    journal_id: Uuid,
+    params: BookmarkListParams,
+) -> Result<EntryPage, AppError> {
+    crate::journals::get(pool, user_id, journal_id).await?;
+    let BookmarkListParams {
+        sort,
+        order,
+        cursor,
+        cursor_date,
+        limit,
+    } = params;
+    let fetch = limit + 1;
+    let entries = match (sort, order, cursor, cursor_date) {
+        (ListSort::Created, ListOrder::Desc, None, _) => sqlx::query_as!(
+            EntrySummary,
+            r#"
+                SELECT e.id, e.notebook_id, e.title, e.total_size, e.entry_date, e.bookmarked,
+                    ARRAY(
+                        SELECT et.tag_id FROM entry_tags et WHERE et.entry_id = e.id ORDER BY et.tag_id
+                    ) AS "tag_ids!",
+                    e.created_at, e.updated_at
+                FROM entries e
+                JOIN notebooks s ON s.id = e.notebook_id
+                WHERE s.journal_id = $1 AND e.bookmarked
+                ORDER BY e.id DESC
+                LIMIT $2
+            "#,
+            journal_id,
+            fetch,
+        )
+        .fetch_all(pool)
+        .await
+        .map_err(map_db)?,
+        (ListSort::Created, ListOrder::Desc, Some(cursor), _) => sqlx::query_as!(
+            EntrySummary,
+            r#"
+                SELECT e.id, e.notebook_id, e.title, e.total_size, e.entry_date, e.bookmarked,
+                    ARRAY(
+                        SELECT et.tag_id FROM entry_tags et WHERE et.entry_id = e.id ORDER BY et.tag_id
+                    ) AS "tag_ids!",
+                    e.created_at, e.updated_at
+                FROM entries e
+                JOIN notebooks s ON s.id = e.notebook_id
+                WHERE s.journal_id = $1 AND e.bookmarked AND e.id < $2
+                ORDER BY e.id DESC
+                LIMIT $3
+            "#,
+            journal_id,
+            cursor,
+            fetch,
+        )
+        .fetch_all(pool)
+        .await
+        .map_err(map_db)?,
+        (ListSort::Created, ListOrder::Asc, None, _) => sqlx::query_as!(
+            EntrySummary,
+            r#"
+                SELECT e.id, e.notebook_id, e.title, e.total_size, e.entry_date, e.bookmarked,
+                    ARRAY(
+                        SELECT et.tag_id FROM entry_tags et WHERE et.entry_id = e.id ORDER BY et.tag_id
+                    ) AS "tag_ids!",
+                    e.created_at, e.updated_at
+                FROM entries e
+                JOIN notebooks s ON s.id = e.notebook_id
+                WHERE s.journal_id = $1 AND e.bookmarked
+                ORDER BY e.id ASC
+                LIMIT $2
+            "#,
+            journal_id,
+            fetch,
+        )
+        .fetch_all(pool)
+        .await
+        .map_err(map_db)?,
+        (ListSort::Created, ListOrder::Asc, Some(cursor), _) => sqlx::query_as!(
+            EntrySummary,
+            r#"
+                SELECT e.id, e.notebook_id, e.title, e.total_size, e.entry_date, e.bookmarked,
+                    ARRAY(
+                        SELECT et.tag_id FROM entry_tags et WHERE et.entry_id = e.id ORDER BY et.tag_id
+                    ) AS "tag_ids!",
+                    e.created_at, e.updated_at
+                FROM entries e
+                JOIN notebooks s ON s.id = e.notebook_id
+                WHERE s.journal_id = $1 AND e.bookmarked AND e.id > $2
+                ORDER BY e.id ASC
+                LIMIT $3
+            "#,
+            journal_id,
+            cursor,
+            fetch,
+        )
+        .fetch_all(pool)
+        .await
+        .map_err(map_db)?,
+        (ListSort::EntryDate, _, Some(_), None) => return Err(missing_cursor_date()),
+        (ListSort::EntryDate, ListOrder::Desc, None, _) => sqlx::query_as!(
+            EntrySummary,
+            r#"
+                SELECT e.id, e.notebook_id, e.title, e.total_size, e.entry_date, e.bookmarked,
+                    ARRAY(
+                        SELECT et.tag_id FROM entry_tags et WHERE et.entry_id = e.id ORDER BY et.tag_id
+                    ) AS "tag_ids!",
+                    e.created_at, e.updated_at
+                FROM entries e
+                JOIN notebooks s ON s.id = e.notebook_id
+                WHERE s.journal_id = $1 AND e.bookmarked
+                ORDER BY e.entry_date DESC, e.id DESC
+                LIMIT $2
+            "#,
+            journal_id,
+            fetch,
+        )
+        .fetch_all(pool)
+        .await
+        .map_err(map_db)?,
+        (ListSort::EntryDate, ListOrder::Desc, Some(cursor), Some(cursor_date)) => sqlx::query_as!(
+            EntrySummary,
+            r#"
+                SELECT e.id, e.notebook_id, e.title, e.total_size, e.entry_date, e.bookmarked,
+                    ARRAY(
+                        SELECT et.tag_id FROM entry_tags et WHERE et.entry_id = e.id ORDER BY et.tag_id
+                    ) AS "tag_ids!",
+                    e.created_at, e.updated_at
+                FROM entries e
+                JOIN notebooks s ON s.id = e.notebook_id
+                WHERE s.journal_id = $1 AND e.bookmarked AND (e.entry_date, e.id) < ($2, $3)
+                ORDER BY e.entry_date DESC, e.id DESC
+                LIMIT $4
+            "#,
+            journal_id,
+            cursor_date,
+            cursor,
+            fetch,
+        )
+        .fetch_all(pool)
+        .await
+        .map_err(map_db)?,
+        (ListSort::EntryDate, ListOrder::Asc, None, _) => sqlx::query_as!(
+            EntrySummary,
+            r#"
+                SELECT e.id, e.notebook_id, e.title, e.total_size, e.entry_date, e.bookmarked,
+                    ARRAY(
+                        SELECT et.tag_id FROM entry_tags et WHERE et.entry_id = e.id ORDER BY et.tag_id
+                    ) AS "tag_ids!",
+                    e.created_at, e.updated_at
+                FROM entries e
+                JOIN notebooks s ON s.id = e.notebook_id
+                WHERE s.journal_id = $1 AND e.bookmarked
+                ORDER BY e.entry_date ASC, e.id ASC
+                LIMIT $2
+            "#,
+            journal_id,
+            fetch,
+        )
+        .fetch_all(pool)
+        .await
+        .map_err(map_db)?,
+        (ListSort::EntryDate, ListOrder::Asc, Some(cursor), Some(cursor_date)) => sqlx::query_as!(
+            EntrySummary,
+            r#"
+                SELECT e.id, e.notebook_id, e.title, e.total_size, e.entry_date, e.bookmarked,
+                    ARRAY(
+                        SELECT et.tag_id FROM entry_tags et WHERE et.entry_id = e.id ORDER BY et.tag_id
+                    ) AS "tag_ids!",
+                    e.created_at, e.updated_at
+                FROM entries e
+                JOIN notebooks s ON s.id = e.notebook_id
+                WHERE s.journal_id = $1 AND e.bookmarked AND (e.entry_date, e.id) > ($2, $3)
+                ORDER BY e.entry_date ASC, e.id ASC
+                LIMIT $4
+            "#,
+            journal_id,
+            cursor_date,
+            cursor,
+            fetch,
+        )
+        .fetch_all(pool)
+        .await
+        .map_err(map_db)?,
     };
-    let next_cursor = last.map(|entry| entry.id);
-    let next_cursor_date = match sort {
-        ListSort::Created => None,
-        ListSort::EntryDate => last.map(|entry| entry.entry_date),
-    };
-    Ok(EntryPage {
-        entries,
-        next_cursor,
-        next_cursor_date,
-    })
+    Ok(into_page(entries, limit, sort))
 }
 
 pub async fn get(pool: &PgPool, user_id: Uuid, id: Uuid) -> Result<Entry, AppError> {
     sqlx::query_as!(
         Entry,
         r#"
-            SELECT e.id, e.notebook_id, e.title, e.content, e.total_size, e.entry_date,
+            SELECT e.id, e.notebook_id, e.title, e.content, e.total_size, e.entry_date, e.bookmarked,
                 ARRAY(
                     SELECT et.tag_id FROM entry_tags et WHERE et.entry_id = e.id ORDER BY et.tag_id
                 ) AS "tag_ids!",
@@ -347,6 +570,7 @@ pub async fn create(
     title: &[u8],
     content: &[u8],
     entry_date: Option<NaiveDate>,
+    bookmarked: Option<bool>,
     tag_ids: &[Uuid],
 ) -> Result<Entry, AppError> {
     validate_title(title)?;
@@ -357,12 +581,12 @@ pub async fn create(
     let mut entry = sqlx::query_as!(
         Entry,
         r#"
-            INSERT INTO entries (id, notebook_id, title, content, entry_date)
-            SELECT $1, $2, $3, $4, COALESCE($5, CURRENT_DATE)
+            INSERT INTO entries (id, notebook_id, title, content, entry_date, bookmarked)
+            SELECT $1, $2, $3, $4, COALESCE($5, CURRENT_DATE), COALESCE($6, false)
             FROM notebooks s
             JOIN journals w ON w.id = s.journal_id
-            WHERE s.id = $2 AND w.user_id = $6
-            RETURNING id, notebook_id, title, content, total_size, entry_date,
+            WHERE s.id = $2 AND w.user_id = $7
+            RETURNING id, notebook_id, title, content, total_size, entry_date, bookmarked,
                 '{}'::uuid[] AS "tag_ids!", created_at, updated_at
         "#,
         generate_uuid(),
@@ -370,6 +594,7 @@ pub async fn create(
         title,
         content,
         entry_date,
+        bookmarked,
         user_id,
     )
     .fetch_optional(&mut *tx)
@@ -389,8 +614,9 @@ pub async fn update(
     title: Option<&[u8]>,
     content: Option<&[u8]>,
     entry_date: Option<NaiveDate>,
+    bookmarked: Option<bool>,
 ) -> Result<(), AppError> {
-    if title.is_none() && content.is_none() && entry_date.is_none() {
+    if title.is_none() && content.is_none() && entry_date.is_none() && bookmarked.is_none() {
         return Err(AppError::BadRequest("no fields to update".into()));
     }
     if let Some(title) = title {
@@ -405,7 +631,8 @@ pub async fn update(
             UPDATE entries e
             SET title = COALESCE($3, e.title),
                 content = COALESCE($4, e.content),
-                entry_date = COALESCE($5, e.entry_date)
+                entry_date = COALESCE($5, e.entry_date),
+                bookmarked = COALESCE($6, e.bookmarked)
             FROM notebooks s, journals w
             WHERE e.id = $1
                 AND e.notebook_id = s.id
@@ -417,6 +644,7 @@ pub async fn update(
         title,
         content,
         entry_date,
+        bookmarked,
     )
     .execute(pool)
     .await

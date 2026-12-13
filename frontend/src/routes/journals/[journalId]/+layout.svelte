@@ -128,9 +128,10 @@
 	$effect(() => {
 		const id = selectedNotebook?.id;
 		const tags = journal.tagFilter;
+		const bookmarked = journal.bookmarkFilter;
 		if (!id) return;
 		untrack(() => {
-			void journal.loadEntries(id, { tags });
+			void journal.loadEntries(id, { tags, bookmarked });
 		});
 	});
 
@@ -623,6 +624,19 @@
 								</DropdownMenu.Content>
 							</DropdownMenu.Portal>
 						</DropdownMenu.Root>
+						<button
+							type="button"
+							class={[
+								'btn btn-circle shrink-0 btn-sm',
+								journal.bookmarkFilter ? 'btn-neutral' : 'btn-ghost'
+							]}
+							aria-label="Show only bookmarks"
+							aria-pressed={journal.bookmarkFilter}
+							title="Show only bookmarks"
+							onclick={() => (journal.bookmarkFilter = !journal.bookmarkFilter)}
+						>
+							<span class="icon-[lucide--bookmark] size-4"></span>
+						</button>
 						<DropdownMenu.Root>
 							<DropdownMenu.Trigger
 								type="button"
@@ -728,23 +742,33 @@
 									: api.journal(journalId)}
 								data-sveltekit-noscroll
 								class={[
-									'block w-full truncate rounded-xl px-3 py-2.5 text-left text-sm font-medium transition-colors',
+									'flex w-full items-center gap-2 rounded-xl px-3 py-2.5 text-left text-sm font-medium transition-colors',
 									entryId === entry.id ? 'bg-base-200' : 'hover:bg-base-200/70'
 								]}
 								aria-current={entryId === entry.id ? 'page' : undefined}
-								aria-label={maskOn && entryId !== entry.id ? 'Note' : entry.title}
+								aria-label={`${maskOn && entryId !== entry.id ? 'Note' : entry.title}${entry.bookmarked ? ', bookmarked' : ''}`}
 								onpointerdown={(event) => onEntryPointerDown(event, entry.id)}
 								onclick={(event) => onEntryClick(event, entry.id)}
 							>
 								{#if maskOn && entryId !== entry.id}
 									<span class="inline-block h-3 w-28 rounded-full bg-base-content/20"></span>
 								{:else}
-									{entry.title}
+									<span class="min-w-0 flex-1 truncate">{entry.title}</span>
+								{/if}
+								{#if entry.bookmarked}
+									<span
+										class="ml-auto icon-[lucide--bookmark] size-3.5 shrink-0 text-base-content/50"
+										aria-hidden="true"
+									></span>
 								{/if}
 							</a>
 						{:else}
 							<p class="px-3 py-8 text-sm text-base-content/60">
-								{#if selectedNotebook && filterTags.length > 0}
+								{#if selectedNotebook && journal.bookmarkFilter && filterTags.length > 0}
+									No bookmarked entries with these tags.
+								{:else if selectedNotebook && journal.bookmarkFilter}
+									No bookmarked entries.
+								{:else if selectedNotebook && filterTags.length > 0}
 									No entries with these tags.
 								{:else if selectedNotebook}
 									No entries yet. Press <kbd class="kbd kbd-sm">n</kbd> or Note.

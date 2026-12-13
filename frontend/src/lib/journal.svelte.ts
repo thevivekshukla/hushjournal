@@ -51,6 +51,7 @@ export type Entry = {
 	contentLoaded: boolean;
 	saveStatus: SaveStatus;
 	entryDate: string;
+	bookmarked: boolean;
 	tagIds: string[];
 	createdAt: string;
 	updatedAt: string | null;
@@ -212,6 +213,7 @@ function mapEntrySummary(
 			contentLoaded: previous?.contentLoaded ?? false,
 			saveStatus: previous?.saveStatus ?? 'saved',
 			entryDate: row.entry_date,
+			bookmarked: row.bookmarked ?? false,
 			tagIds: row.tag_ids,
 			createdAt: row.created_at,
 			updatedAt: row.updated_at
@@ -256,6 +258,12 @@ class JournalStore {
 	tags = $state.raw<Tag[]>([]);
 	/** Entries must carry every one of these tags. */
 	tagFilter = $state.raw<string[]>([]);
+	/** Only bookmarked entries in the notebook list. */
+	bookmarkFilter = $state(false);
+	/** Bookmarked entries for the journal or notebook landing page; separate from `entries`. */
+	bookmarks = $state.raw<Entry[]>([]);
+	loadingBookmarks = $state(false);
+	bookmarksHasMore = $state(false);
 	loading = $state(false);
 	loadingNotebooks = $state(false);
 	loadingEntries = $state(false);
@@ -275,7 +283,12 @@ class JournalStore {
 	#contentLoads = new Map<string, Promise<Entry | null>>();
 	#tagRevs = new Map<string, number>();
 	#tagSaves = new Map<string, number>();
+	#bookmarkRevs = new Map<string, number>();
+	#bookmarkSaves = new Map<string, number>();
 	#nextCursor: { id: string; date: string | null } | null = null;
+	#bookmarksCursor: { id: string; date: string | null } | null = null;
+	#bookmarksScope: string | null = null;
+	#bookmarksLoad = 0;
 	#entriesLoad = 0;
 	#notebooksLoad = 0;
 	#view = 0;
@@ -290,10 +303,13 @@ class JournalStore {
 
 	entriesFor(notebookId: string) {
 		const filter = this.tagFilter;
+		const bookmarkedOnly = this.bookmarkFilter;
 		return this.entries
 			.filter(
 				(entry) =>
-					entry.notebookId === notebookId && filter.every((id) => entry.tagIds.includes(id))
+					entry.notebookId === notebookId &&
+					(!bookmarkedOnly || entry.bookmarked) &&
+					filter.every((id) => entry.tagIds.includes(id))
 			)
 			.toSorted((a, b) => this.#compareEntries(a, b));
 	}
@@ -325,7 +341,7 @@ class JournalStore {
 		return this.entries.find((entry) => entry.id === id);
 	}
 
-	lockAfterInactivity() {
+	lockNow() {
 		const journalId = session.unlockedJournalId;
 		const dek = session.dek;
 		if (!journalId || !dek) return;
@@ -339,6 +355,7 @@ class JournalStore {
 						id,
 						notebook_id: entry.notebookId,
 						entry_date: entry.entryDate,
+						bookmarked: entry.bookmarked,
 						tag_ids: entry.tagIds,
 						created_at: entry.createdAt,
 						updated_at: entry.updatedAt,
@@ -373,11 +390,20 @@ class JournalStore {
 		this.#contentLoads.clear();
 		this.#tagRevs.clear();
 		this.#tagSaves.clear();
+		this.#bookmarkRevs.clear();
+		this.#bookmarkSaves.clear();
 		this.#view += 1;
 		this.notebooks = [];
 		this.entries = [];
 		this.tags = [];
 		this.tagFilter = [];
+		this.bookmarkFilter = false;
+		this.bookmarks = [];
+		this.loadingBookmarks = false;
+		this.bookmarksHasMore = false;
+		this.#bookmarksCursor = null;
+		this.#bookmarksScope = null;
+		this.#bookmarksLoad += 1;
 		this.error = null;
 		this.hasMore = false;
 		this.loadingNotebooks = false;
@@ -612,6 +638,7 @@ class JournalStore {
 		await api.deleteNotebook(id);
 		this.notebooks = this.notebooks.filter((notebook) => notebook.id !== id);
 		this.entries = this.entries.filter((entry) => entry.notebookId !== id);
+		this.bookmarks = this.bookmarks.filter((entry) => entry.notebookId !== id);
 	}
 
 	async loadEntries(
@@ -620,6 +647,7 @@ class JournalStore {
 			cursor?: { id: string; date: string | null } | null;
 			append?: boolean;
 			tags?: string[];
+			bookmarked?: boolean;
 		} = {}
 	) {
 		const dek = session.dek;
@@ -642,13 +670,14 @@ class JournalStore {
 				cursorDate: opts.cursor?.date,
 				sort: this.entrySort,
 				order: this.entryOrder,
-				tags: opts.tags ?? this.tagFilter
+				tags: opts.tags ?? this.tagFilter,
+				bookmarked: opts.bookmarked ?? this.bookmarkFilter
 			});
 			if (session.dek !== dek || load !== this.#entriesLoad) return;
 			const previous = new Map(this.entries.map((entry) => [entry.id, entry]));
 			const incoming = page.entries.map((row) => mapEntrySummary(row, dek, previous.get(row.id)));
 			const incomingEntries = incoming.map((item) =>
-				this.#keepPendingTags(item.entry, previous.get(item.entry.id))
+				this.#keepPending(item.entry, previous.get(item.entry.id))
 			);
 			if (append) {
 				const seen = new Set(
@@ -715,7 +744,7 @@ class JournalStore {
 			const latest = this.entry(id);
 			if (latest && keepLocal()) return this.#markLoaded(id) ?? latest;
 			const mapped = mapFullEntry(row, dek, latest);
-			mapped.entry = this.#keepPendingTags(mapped.entry, latest);
+			mapped.entry = this.#keepPending(mapped.entry, latest);
 			this.entries = latest
 				? this.entries.map((entry) => (entry.id === id ? mapped.entry : entry))
 				: [...this.entries, mapped.entry];
@@ -735,9 +764,104 @@ class JournalStore {
 		}
 	}
 
-	#keepPendingTags(entry: Entry, previous?: Entry) {
-		if (!previous || !this.#tagSaves.has(entry.id)) return entry;
-		return { ...entry, tagIds: previous.tagIds };
+	#keepPending(entry: Entry, previous?: Entry) {
+		if (!previous) return entry;
+		let kept = entry;
+		if (this.#tagSaves.has(entry.id)) kept = { ...kept, tagIds: previous.tagIds };
+		if (this.#bookmarkSaves.has(entry.id)) kept = { ...kept, bookmarked: previous.bookmarked };
+		return kept;
+	}
+
+	async loadBookmarks(
+		scope: { journalId: string } | { notebookId: string },
+		opts: { append?: boolean; sort?: api.EntrySort; order?: api.EntryOrder } = {}
+	) {
+		const dek = session.dek;
+		if (!dek) return;
+		const key =
+			'journalId' in scope ? `journal:${scope.journalId}` : `notebook:${scope.notebookId}`;
+		const append = (opts.append ?? false) && this.#bookmarksScope === key;
+		const cursor = append ? this.#bookmarksCursor : null;
+		if (append && (!cursor || this.loadingBookmarks)) return;
+		if (!append) {
+			if (this.#bookmarksScope !== key) this.bookmarks = [];
+			this.#bookmarksScope = key;
+			this.#bookmarksCursor = null;
+			this.bookmarksHasMore = false;
+		}
+		const load = ++this.#bookmarksLoad;
+		this.loadingBookmarks = true;
+		try {
+			const params = {
+				cursor: cursor?.id,
+				cursorDate: cursor?.date,
+				sort: opts.sort ?? this.entrySort,
+				order: opts.order ?? this.entryOrder
+			};
+			const page =
+				'journalId' in scope
+					? await api.listJournalBookmarks(scope.journalId, params)
+					: await api.listEntries(scope.notebookId, { ...params, bookmarked: true });
+			if (session.dek !== dek || load !== this.#bookmarksLoad) return;
+			const incoming = page.entries
+				.map((row) => {
+					const local = this.entry(row.id);
+					return this.#keepPending(mapEntrySummary(row, dek, local).entry, local);
+				})
+				.filter((entry) => entry.bookmarked);
+			if (append) {
+				const seen = new Set(this.bookmarks.map((entry) => entry.id));
+				this.bookmarks = [...this.bookmarks, ...incoming.filter((entry) => !seen.has(entry.id))];
+			} else {
+				this.bookmarks = incoming;
+			}
+			this.#bookmarksCursor = page.next_cursor
+				? { id: page.next_cursor, date: page.next_cursor_date }
+				: null;
+			this.bookmarksHasMore = page.next_cursor != null;
+		} catch (error) {
+			if (load === this.#bookmarksLoad) {
+				this.error = error instanceof Error ? error.message : 'Could not load bookmarks.';
+			}
+		} finally {
+			if (load === this.#bookmarksLoad) this.loadingBookmarks = false;
+		}
+	}
+
+	setEntryBookmarked(entryId: string, bookmarked: boolean) {
+		const current = this.entry(entryId) ?? this.bookmarks.find((entry) => entry.id === entryId);
+		if (!current || current.bookmarked === bookmarked) return;
+		const rev = (this.#bookmarkRevs.get(entryId) ?? 0) + 1;
+		this.#bookmarkRevs.set(entryId, rev);
+		this.#bookmarkSaves.set(entryId, (this.#bookmarkSaves.get(entryId) ?? 0) + 1);
+		this.#applyBookmark(entryId, bookmarked);
+		const view = this.#view;
+		void this.#queueWrite(`bookmark:${entryId}`, async () => {
+			try {
+				// A newer toggle sends its own value.
+				if (view !== this.#view || this.#bookmarkRevs.get(entryId) !== rev) return;
+				await api.updateEntry(entryId, { bookmarked });
+			} catch (error) {
+				if (view !== this.#view) return;
+				if (this.#bookmarkRevs.get(entryId) === rev) this.#applyBookmark(entryId, !bookmarked);
+				this.error = error instanceof Error ? error.message : 'Could not save the bookmark.';
+			} finally {
+				if (view === this.#view) {
+					const left = (this.#bookmarkSaves.get(entryId) ?? 1) - 1;
+					if (left <= 0) this.#bookmarkSaves.delete(entryId);
+					else this.#bookmarkSaves.set(entryId, left);
+				}
+			}
+		});
+	}
+
+	#applyBookmark(id: string, bookmarked: boolean) {
+		this.entries = this.entries.map((entry) =>
+			entry.id === id ? { ...entry, bookmarked } : entry
+		);
+		this.bookmarks = bookmarked
+			? this.bookmarks.map((entry) => (entry.id === id ? { ...entry, bookmarked } : entry))
+			: this.bookmarks.filter((entry) => entry.id !== id);
 	}
 
 	async loadTags(journalId: string) {
@@ -863,6 +987,7 @@ class JournalStore {
 			title: bytesToBase64(encryptText(dek, title, 'entry.title')),
 			content: bytesToBase64(encryptText(dek, template || '', 'entry.content')),
 			entry_date: isoDate(),
+			bookmarked: this.bookmarkFilter,
 			tag_ids: this.tagFilter
 		});
 		if (session.dek !== dek) throw new Error('Journal is locked.');
@@ -936,6 +1061,7 @@ class JournalStore {
 		this.#cancelSave(id);
 		await api.deleteEntry(id);
 		this.entries = this.entries.filter((entry) => entry.id !== id);
+		this.bookmarks = this.bookmarks.filter((entry) => entry.id !== id);
 	}
 
 	async flush(id?: string, opts?: { keepalive?: boolean }) {

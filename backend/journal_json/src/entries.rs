@@ -5,7 +5,9 @@ use axum::{Json, Router};
 use chrono::NaiveDate;
 use db::AppState;
 use errors::AppError;
-use journal::entries::{self, Entry, EntryPage, ListOrder, ListParams, ListSort};
+use journal::entries::{
+    self, BookmarkListParams, Entry, EntryPage, ListOrder, ListParams, ListSort,
+};
 use serde::Deserialize;
 use utils::UserId;
 use uuid::Uuid;
@@ -13,6 +15,7 @@ use uuid::Uuid;
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/notebooks/{notebook_id}/entries", get(list).post(create))
+        .route("/journals/{journal_id}/bookmarks", get(list_bookmarks))
         .route("/entries/{id}", get(get_one).patch(update).delete(delete))
 }
 
@@ -24,6 +27,8 @@ struct CreateEntry {
     content: Vec<u8>,
     #[serde(default)]
     entry_date: Option<NaiveDate>,
+    #[serde(default)]
+    bookmarked: Option<bool>,
     #[serde(default)]
     tag_ids: Vec<Uuid>,
 }
@@ -38,6 +43,19 @@ struct ListQuery {
     order: ListOrder,
     /// Comma-separated tag ids; entries must have all of them.
     tags: Option<String>,
+    #[serde(default)]
+    bookmarked: bool,
+    limit: Option<i64>,
+}
+
+#[derive(Deserialize)]
+struct BookmarkQuery {
+    cursor: Option<Uuid>,
+    cursor_date: Option<NaiveDate>,
+    #[serde(default)]
+    sort: ListSort,
+    #[serde(default)]
+    order: ListOrder,
     limit: Option<i64>,
 }
 
@@ -59,6 +77,8 @@ struct UpdateEntry {
     content: Option<Vec<u8>>,
     #[serde(default)]
     entry_date: Option<NaiveDate>,
+    #[serde(default)]
+    bookmarked: Option<bool>,
 }
 
 async fn list(
@@ -73,10 +93,29 @@ async fn list(
         cursor: query.cursor,
         cursor_date: query.cursor_date,
         tag_ids: parse_tag_ids(query.tags.as_deref())?,
+        bookmarked: query.bookmarked,
         limit: entries::list_limit(query.limit)?,
     };
     Ok(Json(
         entries::list(&state.db, user_id, notebook_id, params).await?,
+    ))
+}
+
+async fn list_bookmarks(
+    State(state): State<AppState>,
+    UserId(user_id): UserId,
+    Path(journal_id): Path<Uuid>,
+    Query(query): Query<BookmarkQuery>,
+) -> Result<Json<EntryPage>, AppError> {
+    let params = BookmarkListParams {
+        sort: query.sort,
+        order: query.order,
+        cursor: query.cursor,
+        cursor_date: query.cursor_date,
+        limit: entries::list_limit(query.limit)?,
+    };
+    Ok(Json(
+        entries::list_journal_bookmarks(&state.db, user_id, journal_id, params).await?,
     ))
 }
 
@@ -101,6 +140,7 @@ async fn create(
         &body.title,
         &body.content,
         body.entry_date,
+        body.bookmarked,
         &body.tag_ids,
     )
     .await?;
@@ -126,6 +166,7 @@ async fn update(
         body.title.as_deref(),
         body.content.as_deref(),
         body.entry_date,
+        body.bookmarked,
     )
     .await?;
     Ok(StatusCode::NO_CONTENT)

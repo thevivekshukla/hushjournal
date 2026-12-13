@@ -24,6 +24,7 @@ export const notebook = (id: string) => `/api/notebooks/${id}`;
 export const notebookEntries = (notebookId: string) => `/api/notebooks/${notebookId}/entries`;
 export const entry = (id: string) => `/api/entries/${id}`;
 export const entryTags = (id: string) => `/api/entries/${id}/tags`;
+export const journalBookmarks = (journalId: string) => `/api/journals/${journalId}/bookmarks`;
 export const journalTags = (journalId: string) => `/api/journals/${journalId}/tags`;
 export const tag = (id: string) => `/api/tags/${id}`;
 
@@ -74,6 +75,7 @@ export type ApiEntrySummary = {
 	notebook_id: string;
 	title: string;
 	entry_date: string;
+	bookmarked: boolean;
 	tag_ids: string[];
 	created_at: string;
 	updated_at: string | null;
@@ -171,6 +173,7 @@ export const listEntries = (
 		sort?: EntrySort;
 		order?: EntryOrder;
 		tags?: string[];
+		bookmarked?: boolean;
 		limit?: number;
 	} = {}
 ) => {
@@ -179,6 +182,7 @@ export const listEntries = (
 	if (params.cursorDate) search.set('cursor_date', params.cursorDate);
 	if (params.sort) search.set('sort', params.sort);
 	if (params.tags?.length) search.set('tags', params.tags.join(','));
+	if (params.bookmarked) search.set('bookmarked', 'true');
 	if (params.order) search.set('order', params.order);
 	if (params.limit) search.set('limit', String(params.limit));
 	const query = search.toString();
@@ -186,10 +190,37 @@ export const listEntries = (
 		query ? `${notebookEntries(notebookId)}?${query}` : notebookEntries(notebookId)
 	);
 };
+export const listJournalBookmarks = (
+	journalId: string,
+	params: {
+		cursor?: string | null;
+		cursorDate?: string | null;
+		sort?: EntrySort;
+		order?: EntryOrder;
+		limit?: number;
+	} = {}
+) => {
+	const search = new URLSearchParams();
+	if (params.cursor) search.set('cursor', params.cursor);
+	if (params.cursorDate) search.set('cursor_date', params.cursorDate);
+	if (params.sort) search.set('sort', params.sort);
+	if (params.order) search.set('order', params.order);
+	if (params.limit) search.set('limit', String(params.limit));
+	const query = search.toString();
+	return apiFetch<ApiEntryPage>(
+		query ? `${journalBookmarks(journalId)}?${query}` : journalBookmarks(journalId)
+	);
+};
 export const getEntry = (id: string) => apiFetch<ApiEntry>(entry(id));
 export const createEntry = (
 	notebookId: string,
-	body: { title: string; content: string; entry_date?: string; tag_ids?: string[] }
+	body: {
+		title: string;
+		content: string;
+		entry_date?: string;
+		bookmarked?: boolean;
+		tag_ids?: string[];
+	}
 ) =>
 	apiFetch<ApiEntry>(notebookEntries(notebookId), {
 		method: 'POST',
@@ -199,7 +230,7 @@ const KEEPALIVE_MAX_BYTES = 60_000;
 
 export const updateEntry = (
 	id: string,
-	body: { title?: string; content?: string; entry_date?: string },
+	body: { title?: string; content?: string; entry_date?: string; bookmarked?: boolean },
 	opts?: { keepalive?: boolean }
 ) => {
 	const payload = JSON.stringify(body);
